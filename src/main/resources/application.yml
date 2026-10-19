@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/ordertracker
+    username: postgres
+    password: yourpassword
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+
+app:
+  jwt:
+    secret: "your-very-long-secret-key-change-this-in-production-min-256-bits"
+    expiration-ms: 86400000   # 24 hours
+
+server:
+  port: 8080
+
+logging:
+  level:
+    com.ordertracker: DEBUG
