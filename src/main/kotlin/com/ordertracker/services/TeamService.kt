@@ -22,6 +22,7 @@ class TeamService(
     @Transactional(readOnly = true)
     fun list(username: String): List<TeamResponse> {
         val (_, org) = currentUser.orgMember(username)
+        currentUser.requireFeature(org, Feature.TEAMS)
         val orders = orderRepository.findByOrganizationId(org.id!!)
         return teamRepository.findByOrganizationIdOrderByNameAsc(org.id).map { team ->
             team.toResponse(orders.count { it.team?.id == team.id && !it.status.isTerminal }.toLong())
@@ -30,6 +31,7 @@ class TeamService(
 
     fun create(username: String, request: TeamRequest): TeamResponse {
         val (_, org) = currentUser.teamManager(username)
+        currentUser.requireFeature(org, Feature.TEAMS)
         val name = request.name.trim()
         if (teamRepository.existsByOrganizationIdAndNameIgnoreCase(org.id!!, name)) {
             throw ConflictException("A team called '$name' already exists")
@@ -43,6 +45,7 @@ class TeamService(
 
     fun update(username: String, teamId: UUID, request: TeamRequest): TeamResponse {
         val (_, org) = currentUser.teamManager(username)
+        currentUser.requireFeature(org, Feature.TEAMS)
         val team = find(org, teamId)
         val name = request.name.trim()
         if (!name.equals(team.name, ignoreCase = true) && teamRepository.existsByOrganizationIdAndNameIgnoreCase(org.id!!, name)) {

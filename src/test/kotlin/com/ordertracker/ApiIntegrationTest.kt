@@ -270,8 +270,8 @@ class ApiIntegrationTest {
         // Channels: General for all; team channels for members (+ admins).
         fun channels(token: String) = mvc.perform(get("/api/org/chat/channels").auth(token)).andExpect(status().isOk).body()
         val samChannels = channels(southDriver).map { it["name"].asText() }
-        assertEquals(listOf("General", "South"), samChannels)
-        assertEquals(listOf("General", "North", "South"), channels(orgAdmin).map { it["name"].asText() })
+        assertEquals(listOf("General", "Announcements", "South"), samChannels)
+        assertEquals(listOf("General", "Announcements", "North", "South"), channels(orgAdmin).map { it["name"].asText() })
         val northChannel = channels(orgAdmin).first { it["name"].asText() == "North" }["id"].asText()
         mvc.perform(get("/api/org/chat/channels/$northChannel/messages").auth(southDriver)).andExpect(status().isNotFound)
         mvc.perform(post("/api/org/chat/channels/$northChannel/messages").auth(southDriver).json(mapOf("body" to "hi")))
@@ -284,7 +284,7 @@ class ApiIntegrationTest {
         assertEquals(1, channels(southDriver).first { it["id"].asText() == general }["unread"].asInt())
         assertEquals(0, channels(orgAdmin).first { it["id"].asText() == general }["unread"].asInt(), "own messages aren't unread")
         mvc.perform(post("/api/org/chat/channels/$general/messages").auth(southDriver).json(mapOf("body" to "Morning!")))
-        val polled = mvc.perform(get("/api/org/chat/channels/$general/messages").param("after", first["createdAt"].asText()).auth(orgAdmin)).body()
+        val polled = mvc.perform(get("/api/org/chat/channels/$general/messages").param("since", first["updatedAt"].asText()).auth(orgAdmin)).body()
         assertEquals(listOf("Morning!"), polled["messages"].map { it["body"].asText() })
         mvc.perform(post("/api/org/chat/channels/$general/read").auth(southDriver)).andExpect(status().isNoContent)
         assertEquals(0, channels(southDriver).first { it["id"].asText() == general }["unread"].asInt())
@@ -317,5 +317,131 @@ class ApiIntegrationTest {
             .andExpect(status().isCreated)
         mvc.perform(delete("/api/admin/orgs/$orgId").auth(admin)).andExpect(status().isNoContent)
         mvc.perform(get("/api/org/chat/channels").auth(orgAdmin)).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `groups, announcements, polls, reactions, replies, edits, pins, mentions and notifications`() {
+        val admin = login("superadmin", "admin123")
+        val (_, boss) = newOrg(admin)
+        val (aliceId, alice) = newEmployee(boss, "DISPATCHER", "Alice Able")
+        val (bobId, bob) = newEmployee(boss, "DRIVER", "Bob Baker")
+        val (_, carl) = newEmployee(boss, "DRIVER", "Carl Cole")
+        val bobUser = mvc.perform(get("/api/auth/me").auth(bob)).body()["username"].asText()
+        fun channels(t: String) = mvc.perform(get("/api/org/chat/channels").auth(t)).andExpect(status().isOk).body()
+        fun notes(t: String) = mvc.perform(get("/api/notifications").auth(t)).andExpect(status().isOk).body()
+
+        // Group: private to its members; creator manages it; added people are notified.
+        val group = mvc.perform(post("/api/org/chat/groups").auth(alice)
+            .json(mapOf("name" to "Morning crew", "description" to "6am starts", "memberIds" to listOf(bobId))))
+            .andExpect(status().isCreated).body()
+        val gid = group["id"].asText()
+        assertEquals(2, group["memberCount"].asInt())
+        assertTrue(group["canManage"].asBoolean())
+        assertTrue(notes(bob)["items"].any { it["type"].asText() == "ADDED_TO_GROUP" })
+        assertFalse(channels(carl).any { it["id"].asText() == gid })
+        mvc.perform(put("/api/org/chat/groups/$gid").auth(bob).json(mapOf("name" to "Hijack"))).andExpect(status().isForbidden)
+
+        // Mention + reply + reaction + edit + pin, and change polling picks every change up.
+        val m1 = mvc.perform(post("/api/org/chat/channels/$gid/messages").auth(alice).json(mapOf("body" to "@$bobUser can you take TRK-AAAA2222?")))
+            .andExpect(status().isCreated).body()
+        assertTrue(notes(bob)["items"].any { it["type"].asText() == "MENTION" })
+        val cursor = m1["updatedAt"].asText()
+        val reply = mvc.perform(post("/api/org/chat/channels/$gid/messages").auth(bob)
+            .json(mapOf("body" to "Yes!", "replyToId" to m1["id"].asText()))).andExpect(status().isCreated).body()
+        assertEquals(m1["id"].asText(), reply["replyTo"]["id"].asText())
+        val reacted = mvc.perform(post("/api/org/chat/messages/${m1["id"].asText()}/reactions").auth(bob).json(mapOf("emoji" to "👍"))).body()
+        assertEquals(1, reacted["reactions"][0]["count"].asInt())
+        mvc.perform(put("/api/org/chat/messages/${m1["id"].asText()}").auth(bob).json(mapOf("body" to "hacked"))).andExpect(status().isForbidden)
+        val edited = mvc.perform(put("/api/org/chat/messages/${m1["id"].asText()}").auth(alice).json(mapOf("body" to "@$bobUser can you take it?"))).body()
+        assertFalse(edited["editedAt"].isNull)
+        mvc.perform(put("/api/org/chat/messages/${m1["id"].asText()}/pin").auth(bob).json(mapOf("pinned" to true))).andExpect(status().isOk)
+        assertEquals(1, mvc.perform(get("/api/org/chat/channels/$gid/pins").auth(alice)).body().size())
+        val changes = mvc.perform(get("/api/org/chat/channels/$gid/messages").param("since", cursor).auth(alice)).body()["messages"]
+        val m1Now = changes.first { it["id"].asText() == m1["id"].asText() }
+        assertTrue(m1Now["pinned"].asBoolean() && m1Now["reactions"].size() == 1 && !m1Now["editedAt"].isNull)
+
+        // Delete keeps a placeholder so replies still make sense.
+        mvc.perform(delete("/api/org/chat/messages/${m1["id"].asText()}").auth(alice)).andExpect(status().isNoContent)
+        val afterDelete = mvc.perform(get("/api/org/chat/channels/$gid/messages").auth(bob)).body()["messages"]
+        assertTrue(afterDelete.first { it["id"].asText() == m1["id"].asText() }["deleted"].asBoolean())
+        assertTrue(afterDelete.first { it["id"].asText() == reply["id"].asText() }["replyTo"]["deleted"].asBoolean())
+
+        // Polls: single choice, re-vote replaces, close stops voting.
+        val pollMsg = mvc.perform(post("/api/org/chat/channels/$gid/polls").auth(alice)
+            .json(mapOf("question" to "Lunch?", "options" to listOf("Pizza", "Sushi", " "), "multipleChoice" to false)))
+            .andExpect(status().isCreated).body()
+        val poll = pollMsg["poll"]
+        assertEquals(2, poll["options"].size())
+        val pizza = poll["options"][0]["id"].asText(); val sushi = poll["options"][1]["id"].asText()
+        mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/vote").auth(bob).json(mapOf("optionIds" to listOf(pizza, sushi)))).andExpect(status().isBadRequest)
+        mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/vote").auth(bob).json(mapOf("optionIds" to listOf(pizza))))
+        val revote = mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/vote").auth(bob).json(mapOf("optionIds" to listOf(sushi)))).body()["poll"]
+        assertEquals(listOf(0, 1), revote["options"].map { it["votes"].asInt() })
+        assertEquals(1, revote["totalVoters"].asInt())
+        mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/close").auth(bob)).andExpect(status().isForbidden)
+        mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/close").auth(alice)).andExpect(status().isOk)
+        mvc.perform(post("/api/org/chat/polls/${poll["id"].asText()}/vote").auth(bob).json(mapOf("optionIds" to listOf(pizza)))).andExpect(status().isBadRequest)
+
+        // Announcements: only admins post; everyone is notified.
+        val ann = channels(boss).first { it["type"].asText() == "ANNOUNCEMENT" }
+        assertFalse(channels(carl).first { it["type"].asText() == "ANNOUNCEMENT" }["canPost"].asBoolean())
+        mvc.perform(post("/api/org/chat/channels/${ann["id"].asText()}/messages").auth(alice).json(mapOf("body" to "x"))).andExpect(status().isForbidden)
+        mvc.perform(post("/api/org/chat/channels/${ann["id"].asText()}/messages").auth(boss).json(mapOf("body" to "Office closed Friday"))).andExpect(status().isCreated)
+        val carlNotes = notes(carl)
+        assertTrue(carlNotes["unread"].asInt() >= 1 && carlNotes["items"][0]["type"].asText() == "ANNOUNCEMENT")
+        mvc.perform(post("/api/notifications/read-all").auth(carl)).andExpect(status().isNoContent)
+        assertEquals(0, notes(carl)["unread"].asInt())
+
+        // Order assignment notifies the driver; analytics counts the delivery.
+        val order = mvc.perform(post("/api/org/orders").auth(alice)
+            .json(mapOf("customerName" to "Dee", "origin" to "A", "destination" to "B", "assignedToId" to bobId, "estimatedDelivery" to java.time.LocalDate.now().plusDays(1).toString())))
+            .andExpect(status().isCreated).body()
+        assertTrue(notes(bob)["items"].any { it["type"].asText() == "ORDER_ASSIGNED" })
+        mvc.perform(post("/api/org/orders/${order["id"].asText()}/updates").auth(bob).json(mapOf("message" to "Done", "status" to "DELIVERED")))
+        val stats = mvc.perform(get("/api/org/analytics?days=7").auth(boss)).andExpect(status().isOk).body()
+        assertEquals(7, stats["days"].size())
+        assertEquals(1, stats["days"].last()["delivered"].asInt())
+        assertEquals(1.0, stats["onTimeRate"].asDouble())
+        assertEquals("Bob Baker", stats["topDrivers"][0]["name"].asText())
+
+        // Members can leave; the last one leaving deletes the group.
+        mvc.perform(post("/api/org/chat/groups/$gid/leave").auth(bob)).andExpect(status().isNoContent)
+        mvc.perform(get("/api/org/chat/channels/$gid/messages").auth(bob)).andExpect(status().isNotFound)
+        mvc.perform(post("/api/org/chat/groups/$gid/leave").auth(alice)).andExpect(status().isNoContent)
+        assertFalse(channels(boss).any { it["id"].asText() == gid })
+        assertNotNull(aliceId)
+    }
+
+    @Test
+    fun `super admin switches features, limits employees and suspends a company`() {
+        val admin = login("superadmin", "admin123")
+        val (_, boss) = newOrg(admin)
+        val (_, driver) = newEmployee(boss, "DRIVER")
+        val orgId = mvc.perform(get("/api/auth/me").auth(boss)).body()["orgId"].asText()
+
+        // Turn chat + teams off, cap at 2 employees.
+        val settings = mvc.perform(put("/api/admin/orgs/$orgId/settings").auth(admin)
+            .json(mapOf("active" to true, "maxEmployees" to 2, "features" to listOf("ANNOUNCEMENTS", "POLLS", "INTERNAL_NOTES", "ANALYTICS", "EXPORT"))))
+            .andExpect(status().isOk).body()
+        assertFalse(settings["features"].map { it.asText() }.contains("CHAT"))
+        assertFalse(mvc.perform(get("/api/auth/me").auth(boss)).body()["features"].map { it.asText() }.contains("CHAT"))
+        mvc.perform(get("/api/org/chat/channels").auth(boss)).andExpect(status().isForbidden)
+        mvc.perform(get("/api/org/teams").auth(boss)).andExpect(status().isForbidden)
+        mvc.perform(post("/api/org/team").auth(boss)
+            .json(mapOf("fullName" to "Third", "username" to "third_" + UUID.randomUUID().toString().take(6), "password" to "password123", "role" to "DRIVER")))
+            .andExpect(status().isBadRequest)
+        mvc.perform(put("/api/admin/orgs/$orgId/settings").auth(admin).json(mapOf("active" to true, "features" to listOf("INTERNAL_NOTES"))))
+            .andExpect(status().isOk)
+        mvc.perform(get("/api/org/analytics").auth(boss)).andExpect(status().isForbidden)
+
+        // Suspend: existing sessions stop working and nobody can sign in.
+        mvc.perform(put("/api/admin/orgs/$orgId/settings").auth(admin).json(mapOf("active" to false))).andExpect(status().isOk)
+        mvc.perform(get("/api/org/orders").auth(driver)).andExpect(status().isUnauthorized)
+        val bossName = mvc.perform(get("/api/admin/orgs/$orgId/users").auth(admin)).body().first { it["role"].asText() == "ORG_ADMIN" }["username"].asText()
+        val err = mvc.perform(post("/api/auth/login").json(mapOf("username" to bossName, "password" to "password123")))
+            .andExpect(status().isUnauthorized).body()
+        assertTrue(err["message"].asText().contains("suspended"))
+        mvc.perform(put("/api/admin/orgs/$orgId/settings").auth(admin).json(mapOf("active" to true))).andExpect(status().isOk)
+        login(bossName, "password123")
     }
 }

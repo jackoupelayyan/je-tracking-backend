@@ -22,7 +22,13 @@ Frontend: 👉 **[je-tracking-frontend](https://github.com/jackoupelayyan/je-tra
   - Assign orders to employees; per-employee stats (active, delivered, updates posted, last sign-in, teams).
   - Internal notes and assignment changes stay inside the company — never on the public page.
   - Activity feed of who did what.
-- 💬 **Internal chat** — a company-wide *General* channel, one channel per team (members + company admins), and private direct messages between two employees. Unread counts, history paging, delete own messages (admins: any). Clients poll every few seconds; nothing is ever visible to customers.
+- 💬 **Internal chat** — nothing in it is ever visible to customers:
+  - *General* for everyone, *Announcements* (admins post, everyone is notified), one channel per team, custom **groups** (any people; creator or admins manage; members can leave) and private **direct messages**.
+  - **Polls** (single / multiple choice, re-vote, close), emoji **reactions**, **replies**, **edit**, delete (kept as "message deleted" so replies make sense), **pins**, and **@mentions** that notify the person.
+  - Unread counts and history paging. Clients poll `since` the newest `updatedAt` they have, so new messages *and* edits, reactions, votes and pins all arrive within a few seconds.
+- 🔔 **Notifications** — when you're assigned an order, @mentioned, added to a group, or an announcement is posted.
+- 📈 **Analytics** — orders created / delivered per day, status breakdown, average delivery time, on-time rate (vs. ETA), top drivers and teams (`/api/org/analytics?days=7..90`).
+- 🎛️ **Per-company controls (super admin)** — switch features on/off per company (`CHAT`, `ANNOUNCEMENTS`, `POLLS`, `TEAMS`, `INTERNAL_NOTES`, `ANALYTICS`, `EXPORT`), set a maximum number of active employees, and **suspend** a company (its people are signed out at once and can't sign in; data is kept). Switched-off features are refused by the API with 403, except `EXPORT`, which only hides the button in the app (exports are built in the browser).
 - 🔑 **Security**
   - Stateless JWT, bcrypt passwords. Every request re-checks that the account still exists and is active, and reads the role from the database, so deactivating someone or changing their role takes effect immediately.
   - Users can change their own password; the super admin can reset any organization's password.
@@ -51,7 +57,7 @@ Requires **JDK 17+**. The Gradle wrapper is included, so no Gradle install is ne
 | `dev` profile (quick start) | **H2**, built into the app | the file `./data/ordertracker.mv.db` — nothing to install |
 | default | **PostgreSQL** | your PostgreSQL server (`DB_URL`) — recommended for real use |
 
-Tables are created and updated automatically on start (`ddl-auto: update`) in both modes. To move from H2 to PostgreSQL, start against PostgreSQL and re-create your companies (there is no automatic data copy between the two).
+Tables are created and updated automatically on start (`ddl-auto: update`) in both modes. On every start the app also removes outdated value-list checks Hibernate put on enum columns of older databases, so new values (e.g. new chat channel types) work after an update. To move from H2 to PostgreSQL, start against PostgreSQL and re-create your companies (there is no automatic data copy between the two).
 
 ### Option A — quickest: no database setup (H2, `dev` profile)
 ```bash
@@ -85,7 +91,7 @@ DB_PASSWORD=your_postgres_password ./gradlew bootRun
 ```bash
 ./gradlew test
 ```
-Integration tests (in-memory H2) cover the order lifecycle, public privacy rules, cross-company isolation, employee roles and assignment, internal notes, teams and chat permissions, keeping a company admin, validation / auth errors, password change and access revocation.
+Integration tests (in-memory H2) cover the order lifecycle, public privacy rules, cross-company isolation, employee roles and assignment, internal notes, teams, chat (groups, announcements, polls, reactions, replies, edits, pins, mentions), notifications, analytics, feature switches, employee limits, suspension, keeping a company admin, validation / auth errors, password change and access revocation.
 
 ### Production JAR
 ```bash
@@ -123,15 +129,25 @@ Errors look like `{"status":400,"error":"Bad Request","message":"customerName: i
 | GET / PUT | `/api/org/company` | employee / admin | Company profile |
 | GET | `/api/org/teams` | employee | Teams with members |
 | POST / PUT / DELETE | `/api/org/teams[/{id}]` | admin | `{name,description?,memberIds}`; deleting keeps orders, removes the team chat |
-| GET | `/api/org/chat/channels` | employee | Channels you can see, with unread count and last message |
+| GET | `/api/org/chat/channels` | employee | Channels you can see, with unread / pinned counts, members, `canPost`, `canManage` |
 | POST | `/api/org/chat/direct` | employee | `{userId}` → open (or create) a private conversation |
-| GET | `/api/org/chat/channels/{id}/messages?after=&before=&limit=` | employee | Newest page; `before` for history; `after` to poll |
-| POST | `/api/org/chat/channels/{id}/messages` | employee | `{body}` (max 4000 chars) |
+| POST / PUT / DELETE | `/api/org/chat/groups[/{id}]` | employee / creator or admin | `{name,description?,memberIds}` |
+| POST | `/api/org/chat/groups/{id}/leave` | member | Leave a group (last one out deletes it) |
+| GET | `/api/org/chat/channels/{id}/messages?since=&before=&limit=` | employee | Newest page; `before` for history; `since` (an `updatedAt`) for new **and changed** messages |
+| GET | `/api/org/chat/channels/{id}/pins` | employee | Pinned messages |
+| POST | `/api/org/chat/channels/{id}/messages` | employee (announcements: admins) | `{body, replyToId?}` (max 4000 chars) |
+| POST | `/api/org/chat/channels/{id}/polls` | employee | `{question, options[2..10], multipleChoice}` |
+| POST | `/api/org/chat/polls/{id}/vote` · `/close` | employee · asker or admin | `{optionIds}` (empty = take vote back) |
+| PUT / DELETE | `/api/org/chat/messages/{id}` | author (delete: author or admin) | Edit `{body}` / delete |
+| POST | `/api/org/chat/messages/{id}/reactions` | employee | `{emoji}` toggles your reaction |
+| PUT | `/api/org/chat/messages/{id}/pin` | anyone who can post | `{pinned}` |
 | POST | `/api/org/chat/channels/{id}/read` | employee | Mark as read |
-| DELETE | `/api/org/chat/messages/{id}` | author / admin | Delete a message |
+| GET | `/api/notifications` · POST `/read-all` · POST `/{id}/read` | signed in | Your notifications and unread count |
+| GET | `/api/org/analytics?days=14` | employee | Dashboard figures (drivers: their own orders) |
 | GET | `/api/admin/stats` | SUPER_ADMIN | Platform stats |
 | GET / POST | `/api/admin/orgs` | SUPER_ADMIN | List / create companies (`adminFullName`, `adminUsername`, `adminPassword` for the first admin) |
 | PUT / DELETE | `/api/admin/orgs/{id}` | SUPER_ADMIN | Edit / delete (with its orders and employees) |
+| PUT | `/api/admin/orgs/{id}/settings` | SUPER_ADMIN | `{active, maxEmployees, features[]}` |
 | GET / POST | `/api/admin/orgs/{id}/users` | SUPER_ADMIN | A company's employees / add one (e.g. another admin) |
 | PATCH | `/api/admin/users/{id}/password` · `/active` | SUPER_ADMIN | `{newPassword}` · `{active}` |
 | GET | `/api/admin/orders?status=&q=` | SUPER_ADMIN | All orders |

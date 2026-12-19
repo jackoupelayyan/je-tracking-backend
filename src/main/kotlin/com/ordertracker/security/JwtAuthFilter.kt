@@ -28,7 +28,8 @@ class JwtAuthFilter(
             // The account must still exist and be active: deleting or deactivating someone
             // ends their access at once. The role comes from the database, not the token.
             val user = claims?.subject?.let { userRepository.findByUsername(it).orElse(null) }
-            if (user != null && user.active) {
+            // A suspended company's people lose access too.
+            if (user != null && user.active && user.organization?.isActive != false) {
                 val authorities = buildList {
                     add(SimpleGrantedAuthority("ROLE_${user.role.name}"))
                     if (user.role.isOrgMember) add(SimpleGrantedAuthority("ROLE_ORG"))

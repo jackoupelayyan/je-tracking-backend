@@ -24,6 +24,9 @@ class AuthService(
             .filter { passwordEncoder.matches(request.password, it.passwordHash) }
             .orElseThrow { UnauthorizedException("Invalid username or password") }
         if (!user.active) throw UnauthorizedException("This account has been deactivated. Contact your company admin.")
+        if (user.organization?.isActive == false) {
+            throw UnauthorizedException("Your company's account is suspended. Contact the platform administrator.")
+        }
 
         user.lastLoginAt = LocalDateTime.now()
         val orgName = user.organization?.name
@@ -53,6 +56,8 @@ class AuthService(
         user.passwordHash = passwordEncoder.encode(request.newPassword)
     }
 
-    private fun AppUser.toMe() =
-        MeResponse(id!!, username, fullName, email, phone, role, organization?.id, organization?.name)
+    private fun AppUser.toMe() = MeResponse(
+        id!!, username, fullName, email, phone, role, organization?.id, organization?.name,
+        features = organization?.enabledFeatures ?: emptyList()
+    )
 }

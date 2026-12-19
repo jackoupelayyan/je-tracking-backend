@@ -23,7 +23,8 @@ class EmployeeService(
     private val currentUser: CurrentUser,
     private val orgService: OrgService,
     private val teamRepository: TeamRepository,
-    private val chatService: ChatService
+    private val chatService: ChatService,
+    private val notificationRepository: NotificationRepository
 ) {
     /** Every member can see the team (dispatchers need it to assign drivers). */
     @Transactional(readOnly = true)
@@ -50,6 +51,7 @@ class EmployeeService(
         user.fullName = request.fullName.trim()
         user.email = request.email.clean()
         user.phone = request.phone.clean()
+        if (request.active && !user.active) requireSeat(org)
         user.role = request.role
         user.active = request.active
         return employeesOf(org.id!!).first { it.id == user.id }
@@ -80,6 +82,7 @@ class EmployeeService(
 
     fun createEmployee(org: Organization, request: CreateEmployeeRequest): AppUser {
         requireOrgRole(request.role)
+        requireSeat(org)
         val uname = request.username.trim()
         if (userRepository.existsByUsername(uname)) throw ConflictException("Username '$uname' is already taken")
         return userRepository.save(
@@ -101,6 +104,7 @@ class EmployeeService(
             teamRepository.findByOrganizationIdOrderByNameAsc(orgId).forEach { it.members.remove(user) }
         }
         chatService.forgetUser(user)
+        notificationRepository.deleteByUserId(user.id!!)
         orderRepository.clearAssignee(user.id!!)
         orderRepository.clearCreatedBy(user.id)
         updateRepository.clearAuthor(user.id)
@@ -129,6 +133,13 @@ class EmployeeService(
         userRepository.findById(userId)
             .filter { it.organization?.id == org.id }
             .orElseThrow { NotFoundException("Employee not found") }
+
+    /** Active employees can't exceed the company's limit set by the super admin. */
+    private fun requireSeat(org: Organization) {
+        val max = org.maxEmployees ?: return
+        val activeCount = userRepository.findByOrganizationIdOrderByFullNameAsc(org.id!!).count { it.active }
+        if (activeCount >= max) throw BadRequestException("Your company's plan allows up to $max active employees")
+    }
 
     private fun requireOrgRole(role: UserRole) {
         if (!role.isOrgMember) throw BadRequestException("Role must be ORG_ADMIN, DISPATCHER or DRIVER")

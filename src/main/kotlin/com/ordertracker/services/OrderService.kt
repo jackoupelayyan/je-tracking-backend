@@ -26,7 +26,8 @@ class OrderService(
     private val updateRepository: OrderUpdateRepository,
     private val currentUser: CurrentUser,
     private val employeeService: EmployeeService,
-    private val teamRepository: TeamRepository
+    private val teamRepository: TeamRepository,
+    private val notifications: NotificationService
 ) {
     private val random = SecureRandom()
 
@@ -53,7 +54,9 @@ class OrderService(
         )
         team?.let { order.updates.add(note(order, me, "Team: ${it.name}")) }
         assignee?.let { order.updates.add(note(order, me, "Assigned to ${it.fullName}")) }
-        return orderRepository.save(order).toResponse()
+        val saved = orderRepository.save(order)
+        assignee?.let { notifyAssigned(me, it, saved) }
+        return saved.toResponse()
     }
 
     /**
@@ -122,6 +125,7 @@ class OrderService(
     fun addUpdate(orderId: UUID, username: String, request: OrderUpdateRequest): OrderResponse {
         val (me, org) = currentUser.orgMember(username)
         val order = findVisibleOrder(orderId, me, org)
+        if (request.internalNote) currentUser.requireFeature(org, Feature.INTERNAL_NOTES)
         if (request.internalNote && request.status != null) {
             throw BadRequestException("A status change is always public; post it without the internal-note option")
         }
@@ -223,9 +227,11 @@ class OrderService(
             .filter { me.role != UserRole.DRIVER || it.assignedTo?.id == me.id }
             .orElseThrow { NotFoundException("Order not found") }
 
-    private fun teamOf(org: Organization, teamId: UUID): Team =
-        teamRepository.findById(teamId).filter { it.organization.id == org.id }
+    private fun teamOf(org: Organization, teamId: UUID): Team {
+        currentUser.requireFeature(org, Feature.TEAMS)
+        return teamRepository.findById(teamId).filter { it.organization.id == org.id }
             .orElseThrow { NotFoundException("Team not found") }
+    }
 
     private fun assignable(org: Organization, userId: UUID): AppUser {
         val user = employeeService.findMember(org, userId)
@@ -238,6 +244,57 @@ class OrderService(
         if (order.assignedTo?.id == assignee?.id) return
         order.assignedTo = assignee
         order.updates.add(note(order, me, assignee?.let { "Assigned to ${it.fullName}" } ?: "Unassigned"))
+        assignee?.let { notifyAssigned(me, it, order) }
+    }
+
+    private fun notifyAssigned(me: AppUser, assignee: AppUser, order: Order) {
+        if (assignee.id == me.id) return
+        notifications.notify(
+            listOf(assignee), NotificationType.ORDER_ASSIGNED, "${me.fullName} assigned you ${order.trackingNumber}",
+            "${order.customerName} · ${order.origin} → ${order.destination}", "/org?tab=orders"
+        )
+    }
+
+    /** Dashboard numbers over the last [days] days. Drivers get figures for their own orders. */
+    @Transactional(readOnly = true)
+    fun analytics(username: String, days: Int): AnalyticsResponse {
+        val (me, org) = currentUser.orgMember(username)
+        currentUser.requireFeature(org, Feature.ANALYTICS)
+        val span = days.coerceIn(7, 90)
+        val orders = visibleOrders(me, org)
+        val today = java.time.LocalDate.now()
+        val from = today.minusDays(span - 1L)
+        fun deliveredAt(o: Order) = if (o.status != OrderStatus.DELIVERED) null
+            else (o.updates.filter { it.status == OrderStatus.DELIVERED && !it.isInternal }.minOfOrNull { it.createdAt } ?: o.updatedAt ?: o.createdAt)
+
+        val delivered = orders.mapNotNull { o -> deliveredAt(o)?.let { o to it } }
+        val inPeriod = delivered.filter { !it.second.toLocalDate().isBefore(from) }
+        val dayStats = (0 until span).map { i ->
+            val d = from.plusDays(i.toLong())
+            DayStat(d, orders.count { it.createdAt.toLocalDate() == d }, delivered.count { it.second.toLocalDate() == d })
+        }
+        val avgHours = inPeriod.map { (o, at) -> java.time.Duration.between(o.createdAt, at).toMinutes() / 60.0 }
+            .takeIf { it.isNotEmpty() }?.average()
+        val withEta = inPeriod.filter { it.first.estimatedDelivery != null }
+        val onTime = withEta.takeIf { it.isNotEmpty() }?.let { list ->
+            list.count { (o, at) -> !at.toLocalDate().isAfter(o.estimatedDelivery) }.toDouble() / list.size
+        }
+        val people = orders.mapNotNull { it.assignedTo }.distinctBy { it.id }.map { u ->
+            val mine = orders.filter { it.assignedTo?.id == u.id }
+            PersonStat(u.id!!, u.fullName, inPeriod.count { it.first.assignedTo?.id == u.id }, mine.count { !it.status.isTerminal })
+        }.sortedWith(compareByDescending<PersonStat> { it.delivered }.thenByDescending { it.active }).take(8)
+        val teams = if (!org.has(Feature.TEAMS)) emptyList() else orders.mapNotNull { it.team }.distinctBy { it.id }.map { t ->
+            TeamStat(t.id!!, t.name, inPeriod.count { it.first.team?.id == t.id }, orders.count { it.team?.id == t.id && !it.status.isTerminal })
+        }.sortedByDescending { it.delivered + it.active }
+
+        return AnalyticsResponse(
+            days = dayStats,
+            byStatus = OrderStatus.entries.associateWith { s -> orders.count { it.status == s }.toLong() },
+            avgDeliveryHours = avgHours,
+            onTimeRate = onTime,
+            topDrivers = people,
+            teams = teams
+        )
     }
 
     private fun note(order: Order, me: AppUser, message: String) =

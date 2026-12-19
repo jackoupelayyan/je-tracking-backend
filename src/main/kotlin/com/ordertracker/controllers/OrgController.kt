@@ -141,15 +141,39 @@ class OrgController(
     fun openDirect(@AuthenticationPrincipal username: String, @RequestBody request: OpenDirectRequest): ChannelResponse =
         chatService.openDirect(username, request)
 
-    /** Newest page by default; `before` for older history; `after` to poll for new messages. */
+    @PostMapping("/chat/groups")
+    fun createGroup(@AuthenticationPrincipal username: String, @Valid @RequestBody request: GroupRequest): ResponseEntity<ChannelResponse> =
+        ResponseEntity.status(201).body(chatService.createGroup(username, request))
+
+    @PutMapping("/chat/groups/{id}")
+    fun updateGroup(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @Valid @RequestBody request: GroupRequest): ChannelResponse =
+        chatService.updateGroup(username, id, request)
+
+    @PostMapping("/chat/groups/{id}/leave")
+    fun leaveGroup(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
+        chatService.leaveGroup(username, id)
+        return ResponseEntity.noContent().build()
+    }
+
+    @DeleteMapping("/chat/groups/{id}")
+    fun deleteGroup(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
+        chatService.deleteGroup(username, id)
+        return ResponseEntity.noContent().build()
+    }
+
+    /** Newest page by default; `before` for older history; `since` (an `updatedAt`) for new and changed messages. */
     @GetMapping("/chat/channels/{id}/messages")
     fun messages(
         @AuthenticationPrincipal username: String,
         @PathVariable id: UUID,
-        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) after: LocalDateTime?,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) since: LocalDateTime?,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) before: LocalDateTime?,
         @RequestParam(defaultValue = "50") limit: Int
-    ): MessagesPage = chatService.messages(username, id, after, before, limit)
+    ): MessagesPage = chatService.messages(username, id, since, before, limit)
+
+    @GetMapping("/chat/channels/{id}/pins")
+    fun pins(@AuthenticationPrincipal username: String, @PathVariable id: UUID): List<ChatMessageResponse> =
+        chatService.pinned(username, id)
 
     @PostMapping("/chat/channels/{id}/messages")
     fun postMessage(
@@ -158,17 +182,50 @@ class OrgController(
         @Valid @RequestBody request: PostMessageRequest
     ): ResponseEntity<ChatMessageResponse> = ResponseEntity.status(201).body(chatService.post(username, id, request))
 
+    @PostMapping("/chat/channels/{id}/polls")
+    fun createPoll(
+        @AuthenticationPrincipal username: String,
+        @PathVariable id: UUID,
+        @Valid @RequestBody request: CreatePollRequest
+    ): ResponseEntity<ChatMessageResponse> = ResponseEntity.status(201).body(chatService.createPoll(username, id, request))
+
     @PostMapping("/chat/channels/{id}/read")
     fun markRead(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
         chatService.markRead(username, id)
         return ResponseEntity.noContent().build()
     }
 
+    @PutMapping("/chat/messages/{id}")
+    fun editMessage(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @Valid @RequestBody request: EditMessageRequest): ChatMessageResponse =
+        chatService.edit(username, id, request)
+
     @DeleteMapping("/chat/messages/{id}")
     fun deleteMessage(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
         chatService.deleteMessage(username, id)
         return ResponseEntity.noContent().build()
     }
+
+    @PostMapping("/chat/messages/{id}/reactions")
+    fun react(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @Valid @RequestBody request: ReactRequest): ChatMessageResponse =
+        chatService.react(username, id, request)
+
+    @PutMapping("/chat/messages/{id}/pin")
+    fun pin(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @RequestBody request: PinRequest): ChatMessageResponse =
+        chatService.pin(username, id, request)
+
+    @PostMapping("/chat/polls/{id}/vote")
+    fun vote(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @RequestBody request: VoteRequest): ChatMessageResponse =
+        chatService.vote(username, id, request)
+
+    @PostMapping("/chat/polls/{id}/close")
+    fun closePoll(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ChatMessageResponse =
+        chatService.closePoll(username, id)
+
+    // ── Analytics ────────────────────────────────────────────────────────────
+
+    @GetMapping("/analytics")
+    fun analytics(@AuthenticationPrincipal username: String, @RequestParam(defaultValue = "14") days: Int): AnalyticsResponse =
+        orderService.analytics(username, days)
 
     // ── Company profile ──────────────────────────────────────────────────────
 

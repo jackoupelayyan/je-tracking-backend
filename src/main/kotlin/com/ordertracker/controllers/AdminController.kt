@@ -29,6 +29,11 @@ class AdminController(
     fun updateOrg(@PathVariable id: UUID, @Valid @RequestBody request: UpdateOrgRequest): OrgResponse =
         orgService.updateOrg(id, request)
 
+    /** Suspend / reactivate, employee limit, and which features the company can use. */
+    @PutMapping("/orgs/{id}/settings")
+    fun updateSettings(@PathVariable id: UUID, @Valid @RequestBody request: OrgSettingsRequest): OrgResponse =
+        orgService.updateSettings(id, request)
+
     @DeleteMapping("/orgs/{id}")
     fun deleteOrg(@PathVariable id: UUID): ResponseEntity<Void> {
         orgService.deleteOrg(id)

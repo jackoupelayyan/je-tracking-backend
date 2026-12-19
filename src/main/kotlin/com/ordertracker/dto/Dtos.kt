@@ -1,6 +1,7 @@
 package com.ordertracker.dto
 
 import com.ordertracker.models.ChannelType
+import com.ordertracker.models.Feature
 import com.ordertracker.models.OrderStatus
 import com.ordertracker.models.UserRole
 import jakarta.validation.constraints.Email
@@ -38,7 +39,9 @@ data class MeResponse(
     val phone: String?,
     val role: UserRole,
     val orgId: UUID?,
-    val orgName: String?
+    val orgName: String?,
+    /** Features switched on for the company (empty for the super admin). */
+    val features: List<Feature>
 )
 
 data class UpdateProfileRequest(
@@ -84,7 +87,17 @@ data class OrgResponse(
     val createdAt: LocalDateTime,
     val orderCount: Long,
     val activeOrderCount: Long,
-    val employeeCount: Long
+    val employeeCount: Long,
+    val active: Boolean,
+    val maxEmployees: Int?,
+    val features: List<Feature>
+)
+
+/** Super admin: what a company may use. */
+data class OrgSettingsRequest(
+    val active: Boolean = true,
+    @field:jakarta.validation.constraints.Min(1) val maxEmployees: Int? = null,
+    val features: List<Feature> = Feature.entries
 )
 
 // ── Employees ─────────────────────────────────────────────────────────────────
@@ -148,35 +161,121 @@ data class TeamResponse(
 
 // ── Chat ──────────────────────────────────────────────────────────────────────
 
+data class ReplyPreview(val id: UUID, val authorName: String?, val body: String, val deleted: Boolean)
+
+data class ReactionSummary(val emoji: String, val count: Int, val mine: Boolean, val names: List<String>)
+
+data class PollOptionResponse(val id: UUID, val text: String, val votes: Int, val voters: List<String>, val mine: Boolean)
+
+data class PollResponse(
+    val id: UUID,
+    val question: String,
+    val multipleChoice: Boolean,
+    val closed: Boolean,
+    val totalVoters: Int,
+    val options: List<PollOptionResponse>
+)
+
 data class ChatMessageResponse(
     val id: UUID,
     val channelId: UUID,
     val authorId: UUID?,
     /** Null when the author's account was removed. */
     val authorName: String?,
+    /** Empty when deleted. */
     val body: String,
-    val createdAt: LocalDateTime
+    val createdAt: LocalDateTime,
+    /** Cursor for polling changes: pass the largest one back as `since`. */
+    val updatedAt: LocalDateTime,
+    val editedAt: LocalDateTime?,
+    val deleted: Boolean,
+    val pinned: Boolean,
+    val replyTo: ReplyPreview?,
+    val reactions: List<ReactionSummary>,
+    val poll: PollResponse?
 )
 
 data class ChannelResponse(
     val id: UUID,
     val type: ChannelType,
     val name: String,
+    val description: String?,
     val teamId: UUID?,
     /** For DIRECT channels: the other person. */
     val directUser: UserSummary?,
+    /** For GROUP / DIRECT / TEAM channels. */
+    val members: List<UserSummary>,
     val memberCount: Int,
     val unread: Long,
+    val pinnedCount: Long,
+    val canPost: Boolean,
+    /** Can rename the group, change members or delete it. */
+    val canManage: Boolean,
+    val createdByName: String?,
     val lastMessage: ChatMessageResponse?
 )
 
 data class MessagesPage(val messages: List<ChatMessageResponse>, val hasMore: Boolean)
 
 data class PostMessageRequest(
+    @field:NotBlank(message = "is required") @field:Size(max = 4000, message = "must be at most 4000 characters") val body: String = "",
+    val replyToId: UUID? = null
+)
+
+data class EditMessageRequest(
     @field:NotBlank(message = "is required") @field:Size(max = 4000, message = "must be at most 4000 characters") val body: String = ""
 )
 
+data class ReactRequest(@field:NotBlank @field:Size(max = 16) val emoji: String = "")
+
+data class PinRequest(val pinned: Boolean = true)
+
+data class CreatePollRequest(
+    @field:NotBlank(message = "is required") @field:Size(max = 300) val question: String = "",
+    @field:jakarta.validation.constraints.Size(min = 2, max = 10, message = "needs 2 to 10 options") val options: List<String> = emptyList(),
+    val multipleChoice: Boolean = false
+)
+
+data class VoteRequest(val optionIds: List<UUID> = emptyList())
+
+data class GroupRequest(
+    @field:NotBlank(message = "is required") @field:Size(max = 80) val name: String = "",
+    @field:Size(max = 500) val description: String? = null,
+    val memberIds: List<UUID> = emptyList()
+)
+
 data class OpenDirectRequest(val userId: UUID? = null)
+
+// ── Notifications ─────────────────────────────────────────────────────────────
+
+data class NotificationResponse(
+    val id: UUID,
+    val type: com.ordertracker.models.NotificationType,
+    val title: String,
+    val body: String?,
+    val link: String?,
+    val createdAt: LocalDateTime,
+    val read: Boolean
+)
+
+data class NotificationsPage(val unread: Long, val items: List<NotificationResponse>)
+
+// ── Analytics ─────────────────────────────────────────────────────────────────
+
+data class DayStat(val date: LocalDate, val created: Int, val delivered: Int)
+data class PersonStat(val id: UUID, val name: String, val delivered: Int, val active: Int)
+data class TeamStat(val id: UUID, val name: String, val delivered: Int, val active: Int)
+
+data class AnalyticsResponse(
+    val days: List<DayStat>,
+    val byStatus: Map<OrderStatus, Long>,
+    /** Hours from creation to delivery, over orders delivered in the period. */
+    val avgDeliveryHours: Double?,
+    /** Share of delivered orders (with an ETA) delivered on or before it, 0..1. */
+    val onTimeRate: Double?,
+    val topDrivers: List<PersonStat>,
+    val teams: List<TeamStat>
+)
 
 // ── Order ─────────────────────────────────────────────────────────────────────
 

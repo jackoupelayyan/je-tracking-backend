@@ -21,7 +21,8 @@ class OrgService(
     private val passwordEncoder: PasswordEncoder,
     @Lazy private val employeeService: EmployeeService,
     private val teamRepository: TeamRepository,
-    @Lazy private val chatService: ChatService
+    @Lazy private val chatService: ChatService,
+    private val notificationRepository: NotificationRepository
 ) {
     fun createOrg(request: CreateOrgRequest): OrgResponse {
         val adminUsername = request.adminUsername.trim()
@@ -71,6 +72,7 @@ class OrgService(
     fun deleteOrg(id: UUID) {
         val org = findOrg(id)
         chatService.deleteAllFor(org.id!!)
+        notificationRepository.deleteByOrganizationId(org.id)
         orderRepository.deleteAll(orderRepository.findByOrganizationId(org.id))
         orderRepository.flush()
         teamRepository.deleteAll(teamRepository.findByOrganizationIdOrderByNameAsc(org.id))
@@ -96,8 +98,20 @@ class OrgService(
         createdAt = org.createdAt,
         orderCount = orderRepository.countByOrganizationId(org.id),
         activeOrderCount = orderRepository.countActiveByOrganizationId(org.id),
-        employeeCount = userRepository.countByOrganizationId(org.id)
+        employeeCount = userRepository.countByOrganizationId(org.id),
+        active = org.isActive,
+        maxEmployees = org.maxEmployees,
+        features = org.enabledFeatures
     )
+
+    fun updateSettings(id: UUID, request: OrgSettingsRequest): OrgResponse {
+        val org = findOrg(id)
+        org.active = request.active
+        org.maxEmployees = request.maxEmployees
+        org.disabledFeatures.clear()
+        org.disabledFeatures.addAll(Feature.entries.filter { it !in request.features })
+        return toResponse(org)
+    }
 
     private fun findOrg(id: UUID): Organization =
         orgRepository.findById(id).orElseThrow { NotFoundException("Organization not found") }
