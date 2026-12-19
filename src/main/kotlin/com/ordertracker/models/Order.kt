@@ -67,6 +67,11 @@ class Order(
     @JoinColumn(name = "assigned_to_id")
     var assignedTo: AppUser? = null,
 
+    /** The team responsible, if any (e.g. a region or shift). */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "team_id")
+    var team: Team? = null,
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "created_by_id")
     var createdBy: AppUser? = null,

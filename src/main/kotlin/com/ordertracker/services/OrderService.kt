@@ -25,13 +25,15 @@ class OrderService(
     private val userRepository: UserRepository,
     private val updateRepository: OrderUpdateRepository,
     private val currentUser: CurrentUser,
-    private val teamService: TeamService
+    private val employeeService: EmployeeService,
+    private val teamRepository: TeamRepository
 ) {
     private val random = SecureRandom()
 
     fun createOrder(username: String, request: CreateOrderRequest): OrderResponse {
         val (me, org) = currentUser.orderManager(username)
         val assignee = request.assignedToId?.let { assignable(org, it) }
+        val team = request.teamId?.let { teamOf(org, it) }
         val order = Order(
             trackingNumber = generateUniqueTrackingNumber(),
             organization = org,
@@ -43,11 +45,13 @@ class OrderService(
             description = request.description.clean(),
             estimatedDelivery = request.estimatedDelivery,
             assignedTo = assignee,
+            team = team,
             createdBy = me
         )
         order.updates.add(
             OrderUpdate(order = order, message = "Order created", location = order.origin, status = OrderStatus.PENDING, author = me)
         )
+        team?.let { order.updates.add(note(order, me, "Team: ${it.name}")) }
         assignee?.let { order.updates.add(note(order, me, "Assigned to ${it.fullName}")) }
         return orderRepository.save(order).toResponse()
     }
@@ -56,10 +60,11 @@ class OrderService(
      * @param assignee "me", "unassigned", or an employee id. Ignored for drivers, who always see only their own.
      */
     @Transactional(readOnly = true)
-    fun getOrdersForUser(username: String, status: OrderStatus?, query: String?, assignee: String?): List<OrderResponse> {
+    fun getOrdersForUser(username: String, status: OrderStatus?, query: String?, assignee: String?, teamId: UUID? = null): List<OrderResponse> {
         val (me, org) = currentUser.orgMember(username)
         return visibleOrders(me, org)
             .filterAssignee(if (me.role == UserRole.DRIVER) null else assignee, me)
+            .filter { teamId == null || it.team?.id == teamId }
             .filter(status, query)
             .map { it.toResponse() }
     }
@@ -91,6 +96,11 @@ class OrderService(
         order.destination = request.destination.trim()
         order.description = request.description.clean()
         order.estimatedDelivery = request.estimatedDelivery
+        val team = request.teamId?.let { teamOf(org, it) }
+        if (order.team?.id != team?.id) {
+            order.team = team
+            order.updates.add(note(order, me, team?.let { "Team: ${it.name}" } ?: "Removed from team"))
+        }
         changeAssignee(order, me, request.assignedToId?.let { assignable(org, it) })
         order.touch()
         return orderRepository.saveAndFlush(order).toResponse()
@@ -213,8 +223,12 @@ class OrderService(
             .filter { me.role != UserRole.DRIVER || it.assignedTo?.id == me.id }
             .orElseThrow { NotFoundException("Order not found") }
 
+    private fun teamOf(org: Organization, teamId: UUID): Team =
+        teamRepository.findById(teamId).filter { it.organization.id == org.id }
+            .orElseThrow { NotFoundException("Team not found") }
+
     private fun assignable(org: Organization, userId: UUID): AppUser {
-        val user = teamService.findMember(org, userId)
+        val user = employeeService.findMember(org, userId)
         if (!user.active) throw BadRequestException("${user.fullName}'s account is deactivated")
         return user
     }
@@ -246,7 +260,7 @@ class OrderService(
             (status == null || o.status == status) &&
                 (q == null || listOfNotNull(
                     o.trackingNumber, o.customerName, o.customerPhone, o.customerEmail,
-                    o.origin, o.destination, o.organization.name, o.assignedTo?.fullName
+                    o.origin, o.destination, o.organization.name, o.assignedTo?.fullName, o.team?.name
                 ).any { it.lowercase().contains(q) })
         }
     }
@@ -281,6 +295,7 @@ class OrderService(
         estimatedDelivery = estimatedDelivery,
         status = status,
         assignedTo = assignedTo?.summary(),
+        team = team?.let { TeamSummary(it.id!!, it.name) },
         createdByName = createdBy?.fullName,
         createdAt = createdAt,
         updatedAt = updatedAt ?: createdAt,

@@ -38,6 +38,10 @@ class AdminController(
     @GetMapping("/orgs/{id}/users")
     fun orgUsers(@PathVariable id: UUID): List<EmployeeResponse> = orgService.employees(id)
 
+    @PostMapping("/orgs/{id}/users")
+    fun addOrgUser(@PathVariable id: UUID, @Valid @RequestBody request: CreateEmployeeRequest): ResponseEntity<EmployeeResponse> =
+        ResponseEntity.status(201).body(orgService.addUser(id, request))
+
     @PatchMapping("/users/{id}/password")
     fun resetPassword(@PathVariable id: UUID, @Valid @RequestBody request: ResetPasswordRequest): ResponseEntity<Void> {
         orgService.resetUserPassword(id, request)

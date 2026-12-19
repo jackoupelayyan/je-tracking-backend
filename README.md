@@ -17,9 +17,12 @@ Frontend: 👉 **[je-tracking-frontend](https://github.com/jackoupelayyan/je-tra
   | `DISPATCHER` | Create, edit, delete and assign orders; post updates and internal notes |
   | `DRIVER` | See only orders assigned to them; post updates and internal notes on those |
 
-  - Assign orders to employees; per-employee stats (active, delivered, updates posted, last sign-in).
+  - A company can have **several admins**; it always keeps at least one active admin.
+  - **Teams** inside a company (regions, shifts, departments). People can be in several teams; orders can be given to a team and filtered by it.
+  - Assign orders to employees; per-employee stats (active, delivered, updates posted, last sign-in, teams).
   - Internal notes and assignment changes stay inside the company — never on the public page.
-  - Activity feed of who did what. A company always keeps at least one active admin.
+  - Activity feed of who did what.
+- 💬 **Internal chat** — a company-wide *General* channel, one channel per team (members + company admins), and private direct messages between two employees. Unread counts, history paging, delete own messages (admins: any). Clients poll every few seconds; nothing is ever visible to customers.
 - 🔑 **Security**
   - Stateless JWT, bcrypt passwords. Every request re-checks that the account still exists and is active, and reads the role from the database, so deactivating someone or changing their role takes effect immediately.
   - Users can change their own password; the super admin can reset any organization's password.
@@ -40,6 +43,15 @@ Frontend: 👉 **[je-tracking-frontend](https://github.com/jackoupelayyan/je-tra
 ## 🚀 Getting started
 
 Requires **JDK 17+**. The Gradle wrapper is included, so no Gradle install is needed.
+
+### Which database?
+
+| Mode | Database | Where the data lives |
+|---|---|---|
+| `dev` profile (quick start) | **H2**, built into the app | the file `./data/ordertracker.mv.db` — nothing to install |
+| default | **PostgreSQL** | your PostgreSQL server (`DB_URL`) — recommended for real use |
+
+Tables are created and updated automatically on start (`ddl-auto: update`) in both modes. To move from H2 to PostgreSQL, start against PostgreSQL and re-create your companies (there is no automatic data copy between the two).
 
 ### Option A — quickest: no database setup (H2, `dev` profile)
 ```bash
@@ -73,7 +85,7 @@ DB_PASSWORD=your_postgres_password ./gradlew bootRun
 ```bash
 ./gradlew test
 ```
-Integration tests (in-memory H2) cover the order lifecycle, public privacy rules, cross-company isolation, employee roles and assignment, internal notes, keeping a company admin, validation / auth errors, password change and access revocation.
+Integration tests (in-memory H2) cover the order lifecycle, public privacy rules, cross-company isolation, employee roles and assignment, internal notes, teams and chat permissions, keeping a company admin, validation / auth errors, password change and access revocation.
 
 ### Production JAR
 ```bash
@@ -109,10 +121,18 @@ Errors look like `{"status":400,"error":"Bad Request","message":"customerName: i
 | PUT / DELETE | `/api/org/team/{id}` | admin | Edit (incl. `role`, `active`) / remove (their orders are kept, unassigned) |
 | PATCH | `/api/org/team/{id}/password` | admin | `{newPassword}` |
 | GET / PUT | `/api/org/company` | employee / admin | Company profile |
+| GET | `/api/org/teams` | employee | Teams with members |
+| POST / PUT / DELETE | `/api/org/teams[/{id}]` | admin | `{name,description?,memberIds}`; deleting keeps orders, removes the team chat |
+| GET | `/api/org/chat/channels` | employee | Channels you can see, with unread count and last message |
+| POST | `/api/org/chat/direct` | employee | `{userId}` → open (or create) a private conversation |
+| GET | `/api/org/chat/channels/{id}/messages?after=&before=&limit=` | employee | Newest page; `before` for history; `after` to poll |
+| POST | `/api/org/chat/channels/{id}/messages` | employee | `{body}` (max 4000 chars) |
+| POST | `/api/org/chat/channels/{id}/read` | employee | Mark as read |
+| DELETE | `/api/org/chat/messages/{id}` | author / admin | Delete a message |
 | GET | `/api/admin/stats` | SUPER_ADMIN | Platform stats |
 | GET / POST | `/api/admin/orgs` | SUPER_ADMIN | List / create companies (`adminFullName`, `adminUsername`, `adminPassword` for the first admin) |
 | PUT / DELETE | `/api/admin/orgs/{id}` | SUPER_ADMIN | Edit / delete (with its orders and employees) |
-| GET | `/api/admin/orgs/{id}/users` | SUPER_ADMIN | A company's employees |
+| GET / POST | `/api/admin/orgs/{id}/users` | SUPER_ADMIN | A company's employees / add one (e.g. another admin) |
 | PATCH | `/api/admin/users/{id}/password` · `/active` | SUPER_ADMIN | `{newPassword}` · `{active}` |
 | GET | `/api/admin/orders?status=&q=` | SUPER_ADMIN | All orders |
 

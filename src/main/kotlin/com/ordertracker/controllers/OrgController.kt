@@ -3,7 +3,11 @@ package com.ordertracker.controllers
 import com.ordertracker.dto.*
 import com.ordertracker.models.OrderStatus
 import com.ordertracker.services.OrderService
+import com.ordertracker.services.ChatService
+import com.ordertracker.services.EmployeeService
 import com.ordertracker.services.TeamService
+import org.springframework.format.annotation.DateTimeFormat
+import java.time.LocalDateTime
 import jakarta.validation.Valid
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
@@ -15,7 +19,9 @@ import java.util.UUID
 @RequestMapping("/api/org")
 class OrgController(
     private val orderService: OrderService,
-    private val teamService: TeamService
+    private val employeeService: EmployeeService,
+    private val teamService: TeamService,
+    private val chatService: ChatService
 ) {
     // ── Orders ───────────────────────────────────────────────────────────────
 
@@ -31,8 +37,9 @@ class OrgController(
         @AuthenticationPrincipal username: String,
         @RequestParam(required = false) status: OrderStatus?,
         @RequestParam(required = false) q: String?,
-        @RequestParam(required = false) assignee: String?
-    ): List<OrderResponse> = orderService.getOrdersForUser(username, status, q, assignee)
+        @RequestParam(required = false) assignee: String?,
+        @RequestParam(required = false) team: UUID?
+    ): List<OrderResponse> = orderService.getOrdersForUser(username, status, q, assignee, team)
 
     @PostMapping("/orders")
     fun createOrder(@AuthenticationPrincipal username: String, @Valid @RequestBody request: CreateOrderRequest): ResponseEntity<OrderResponse> =
@@ -77,18 +84,18 @@ class OrgController(
     // ── Team ─────────────────────────────────────────────────────────────────
 
     @GetMapping("/team")
-    fun team(@AuthenticationPrincipal username: String): List<EmployeeResponse> = teamService.list(username)
+    fun team(@AuthenticationPrincipal username: String): List<EmployeeResponse> = employeeService.list(username)
 
     @PostMapping("/team")
     fun addEmployee(@AuthenticationPrincipal username: String, @Valid @RequestBody request: CreateEmployeeRequest): ResponseEntity<EmployeeResponse> =
-        ResponseEntity.status(201).body(teamService.create(username, request))
+        ResponseEntity.status(201).body(employeeService.create(username, request))
 
     @PutMapping("/team/{id}")
     fun updateEmployee(
         @AuthenticationPrincipal username: String,
         @PathVariable id: UUID,
         @Valid @RequestBody request: UpdateEmployeeRequest
-    ): EmployeeResponse = teamService.update(username, id, request)
+    ): EmployeeResponse = employeeService.update(username, id, request)
 
     @PatchMapping("/team/{id}/password")
     fun resetEmployeePassword(
@@ -96,22 +103,79 @@ class OrgController(
         @PathVariable id: UUID,
         @Valid @RequestBody request: ResetPasswordRequest
     ): ResponseEntity<Void> {
-        teamService.resetPassword(username, id, request)
+        employeeService.resetPassword(username, id, request)
         return ResponseEntity.noContent().build()
     }
 
     @DeleteMapping("/team/{id}")
     fun deleteEmployee(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
+        employeeService.delete(username, id)
+        return ResponseEntity.noContent().build()
+    }
+
+    // ── Teams ────────────────────────────────────────────────────────────────
+
+    @GetMapping("/teams")
+    fun teams(@AuthenticationPrincipal username: String): List<TeamResponse> = teamService.list(username)
+
+    @PostMapping("/teams")
+    fun createTeam(@AuthenticationPrincipal username: String, @Valid @RequestBody request: TeamRequest): ResponseEntity<TeamResponse> =
+        ResponseEntity.status(201).body(teamService.create(username, request))
+
+    @PutMapping("/teams/{id}")
+    fun updateTeam(@AuthenticationPrincipal username: String, @PathVariable id: UUID, @Valid @RequestBody request: TeamRequest): TeamResponse =
+        teamService.update(username, id, request)
+
+    @DeleteMapping("/teams/{id}")
+    fun deleteTeam(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
         teamService.delete(username, id)
+        return ResponseEntity.noContent().build()
+    }
+
+    // ── Chat ─────────────────────────────────────────────────────────────────
+
+    @GetMapping("/chat/channels")
+    fun channels(@AuthenticationPrincipal username: String): List<ChannelResponse> = chatService.channels(username)
+
+    @PostMapping("/chat/direct")
+    fun openDirect(@AuthenticationPrincipal username: String, @RequestBody request: OpenDirectRequest): ChannelResponse =
+        chatService.openDirect(username, request)
+
+    /** Newest page by default; `before` for older history; `after` to poll for new messages. */
+    @GetMapping("/chat/channels/{id}/messages")
+    fun messages(
+        @AuthenticationPrincipal username: String,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) after: LocalDateTime?,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) before: LocalDateTime?,
+        @RequestParam(defaultValue = "50") limit: Int
+    ): MessagesPage = chatService.messages(username, id, after, before, limit)
+
+    @PostMapping("/chat/channels/{id}/messages")
+    fun postMessage(
+        @AuthenticationPrincipal username: String,
+        @PathVariable id: UUID,
+        @Valid @RequestBody request: PostMessageRequest
+    ): ResponseEntity<ChatMessageResponse> = ResponseEntity.status(201).body(chatService.post(username, id, request))
+
+    @PostMapping("/chat/channels/{id}/read")
+    fun markRead(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
+        chatService.markRead(username, id)
+        return ResponseEntity.noContent().build()
+    }
+
+    @DeleteMapping("/chat/messages/{id}")
+    fun deleteMessage(@AuthenticationPrincipal username: String, @PathVariable id: UUID): ResponseEntity<Void> {
+        chatService.deleteMessage(username, id)
         return ResponseEntity.noContent().build()
     }
 
     // ── Company profile ──────────────────────────────────────────────────────
 
     @GetMapping("/company")
-    fun company(@AuthenticationPrincipal username: String): OrgResponse = teamService.company(username)
+    fun company(@AuthenticationPrincipal username: String): OrgResponse = employeeService.company(username)
 
     @PutMapping("/company")
     fun updateCompany(@AuthenticationPrincipal username: String, @Valid @RequestBody request: UpdateOrgRequest): OrgResponse =
-        teamService.updateCompany(username, request)
+        employeeService.updateCompany(username, request)
 }

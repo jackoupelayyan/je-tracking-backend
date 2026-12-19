@@ -18,16 +18,16 @@ interface StatusCount {
 
 @Repository
 interface OrderRepository : JpaRepository<Order, UUID> {
-    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy", "team"])
     fun findByTrackingNumber(trackingNumber: String): Optional<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy", "team"])
     fun findByOrganizationIdOrderByCreatedAtDesc(orgId: UUID): List<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy", "team"])
     fun findAllByOrderByCreatedAtDesc(): List<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy", "team"])
     fun findWithDetailsById(id: UUID): Optional<Order>
 
     fun existsByTrackingNumber(trackingNumber: String): Boolean
@@ -52,4 +52,8 @@ interface OrderRepository : JpaRepository<Order, UUID> {
     @Modifying
     @Query("update Order o set o.createdBy = null where o.createdBy.id = :userId")
     fun clearCreatedBy(userId: UUID)
+
+    @Modifying
+    @Query("update Order o set o.team = null where o.team.id = :teamId")
+    fun clearTeam(teamId: UUID)
 }

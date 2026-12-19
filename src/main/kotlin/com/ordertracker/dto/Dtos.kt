@@ -1,5 +1,6 @@
 package com.ordertracker.dto
 
+import com.ordertracker.models.ChannelType
 import com.ordertracker.models.OrderStatus
 import com.ordertracker.models.UserRole
 import jakarta.validation.constraints.Email
@@ -119,10 +120,63 @@ data class EmployeeResponse(
     val activeAssigned: Long,
     /** Orders assigned to them that were delivered. */
     val delivered: Long,
-    val updatesPosted: Long
+    val updatesPosted: Long,
+    val teams: List<TeamSummary>
 )
 
 data class UserSummary(val id: UUID, val fullName: String, val username: String)
+
+// ── Teams ─────────────────────────────────────────────────────────────────────
+
+data class TeamSummary(val id: UUID, val name: String)
+
+data class TeamRequest(
+    @field:NotBlank(message = "is required") @field:Size(max = 80) val name: String = "",
+    @field:Size(max = 500) val description: String? = null,
+    val memberIds: List<UUID> = emptyList()
+)
+
+data class TeamResponse(
+    val id: UUID,
+    val name: String,
+    val description: String?,
+    val members: List<UserSummary>,
+    /** Orders of this team not delivered or cancelled yet. */
+    val activeOrders: Long,
+    val createdAt: LocalDateTime
+)
+
+// ── Chat ──────────────────────────────────────────────────────────────────────
+
+data class ChatMessageResponse(
+    val id: UUID,
+    val channelId: UUID,
+    val authorId: UUID?,
+    /** Null when the author's account was removed. */
+    val authorName: String?,
+    val body: String,
+    val createdAt: LocalDateTime
+)
+
+data class ChannelResponse(
+    val id: UUID,
+    val type: ChannelType,
+    val name: String,
+    val teamId: UUID?,
+    /** For DIRECT channels: the other person. */
+    val directUser: UserSummary?,
+    val memberCount: Int,
+    val unread: Long,
+    val lastMessage: ChatMessageResponse?
+)
+
+data class MessagesPage(val messages: List<ChatMessageResponse>, val hasMore: Boolean)
+
+data class PostMessageRequest(
+    @field:NotBlank(message = "is required") @field:Size(max = 4000, message = "must be at most 4000 characters") val body: String = ""
+)
+
+data class OpenDirectRequest(val userId: UUID? = null)
 
 // ── Order ─────────────────────────────────────────────────────────────────────
 
@@ -135,7 +189,9 @@ data class CreateOrderRequest(
     @field:Size(max = 2000) val description: String? = null,
     val estimatedDelivery: LocalDate? = null,
     /** Employee to assign; null leaves it unassigned. */
-    val assignedToId: UUID? = null
+    val assignedToId: UUID? = null,
+    /** Team responsible; null for none. */
+    val teamId: UUID? = null
 )
 
 /** Same shape as create; every field is replaced. */
@@ -181,6 +237,7 @@ data class OrderResponse(
     val estimatedDelivery: LocalDate?,
     val status: OrderStatus,
     val assignedTo: UserSummary?,
+    val team: TeamSummary?,
     val createdByName: String?,
     val createdAt: LocalDateTime,
     val updatedAt: LocalDateTime,

@@ -19,7 +19,9 @@ class OrgService(
     private val orderRepository: OrderRepository,
     private val userRepository: UserRepository,
     private val passwordEncoder: PasswordEncoder,
-    @Lazy private val teamService: TeamService
+    @Lazy private val employeeService: EmployeeService,
+    private val teamRepository: TeamRepository,
+    @Lazy private val chatService: ChatService
 ) {
     fun createOrg(request: CreateOrgRequest): OrgResponse {
         val adminUsername = request.adminUsername.trim()
@@ -48,7 +50,14 @@ class OrgService(
     fun updateOrg(id: UUID, request: UpdateOrgRequest): OrgResponse = applyUpdate(findOrg(id), request)
 
     @Transactional(readOnly = true)
-    fun employees(orgId: UUID): List<EmployeeResponse> = teamService.employeesOf(findOrg(orgId).id!!)
+    fun employees(orgId: UUID): List<EmployeeResponse> = employeeService.employeesOf(findOrg(orgId).id!!)
+
+    /** E.g. to add another admin to a company that lost access to its only admin account. */
+    fun addUser(orgId: UUID, request: CreateEmployeeRequest): EmployeeResponse {
+        val org = findOrg(orgId)
+        val user = employeeService.createEmployee(org, request)
+        return employeeService.employeesOf(org.id!!).first { it.id == user.id }
+    }
 
     fun resetUserPassword(userId: UUID, request: ResetPasswordRequest) {
         findOrgUser(userId).passwordHash = passwordEncoder.encode(request.newPassword)
@@ -58,11 +67,14 @@ class OrgService(
         findOrgUser(userId).active = active
     }
 
-    /** Deletes the company with all its orders and employees. */
+    /** Deletes the company with all its orders, chat, teams and employees. */
     fun deleteOrg(id: UUID) {
         val org = findOrg(id)
-        orderRepository.deleteAll(orderRepository.findByOrganizationId(org.id!!))
+        chatService.deleteAllFor(org.id!!)
+        orderRepository.deleteAll(orderRepository.findByOrganizationId(org.id))
         orderRepository.flush()
+        teamRepository.deleteAll(teamRepository.findByOrganizationIdOrderByNameAsc(org.id))
+        teamRepository.flush()
         userRepository.deleteByOrganizationId(org.id)
         orgRepository.delete(org)
     }

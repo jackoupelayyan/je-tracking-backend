@@ -1,136 +1,91 @@
 package com.ordertracker.services
 
 import com.ordertracker.dto.*
-import com.ordertracker.exceptions.BadRequestException
 import com.ordertracker.exceptions.ConflictException
 import com.ordertracker.exceptions.NotFoundException
 import com.ordertracker.models.*
 import com.ordertracker.repositories.*
-import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
-/** Employees of one company, and the company's own profile. */
+/** Teams (groups of employees) inside a company. Everyone can see them; company admins manage them. */
 @Service
 @Transactional
 class TeamService(
-    private val userRepository: UserRepository,
+    private val teamRepository: TeamRepository,
     private val orderRepository: OrderRepository,
-    private val updateRepository: OrderUpdateRepository,
-    private val orgRepository: OrganizationRepository,
-    private val passwordEncoder: PasswordEncoder,
+    private val userRepository: UserRepository,
     private val currentUser: CurrentUser,
-    private val orgService: OrgService
+    private val chatService: ChatService
 ) {
-    /** Every member can see the team (dispatchers need it to assign drivers). */
     @Transactional(readOnly = true)
-    fun list(username: String): List<EmployeeResponse> {
+    fun list(username: String): List<TeamResponse> {
         val (_, org) = currentUser.orgMember(username)
-        return employeesOf(org.id!!)
-    }
-
-    fun create(username: String, request: CreateEmployeeRequest): EmployeeResponse {
-        val (_, org) = currentUser.teamManager(username)
-        val user = createEmployee(org, request)
-        return employeesOf(org.id!!).first { it.id == user.id }
-    }
-
-    fun update(username: String, userId: UUID, request: UpdateEmployeeRequest): EmployeeResponse {
-        val (me, org) = currentUser.teamManager(username)
-        val user = findMember(org, userId)
-        requireOrgRole(request.role)
-        if (user.id == me.id && (request.role != user.role || !request.active)) {
-            throw BadRequestException("You can't change your own role or deactivate yourself")
+        val orders = orderRepository.findByOrganizationId(org.id!!)
+        return teamRepository.findByOrganizationIdOrderByNameAsc(org.id).map { team ->
+            team.toResponse(orders.count { it.team?.id == team.id && !it.status.isTerminal }.toLong())
         }
-        val losesAdmin = user.role == UserRole.ORG_ADMIN && user.active && (request.role != UserRole.ORG_ADMIN || !request.active)
-        if (losesAdmin) requireAnotherAdmin(org)
-        user.fullName = request.fullName.trim()
-        user.email = request.email.clean()
-        user.phone = request.phone.clean()
-        user.role = request.role
-        user.active = request.active
-        return employeesOf(org.id!!).first { it.id == user.id }
     }
 
-    fun resetPassword(username: String, userId: UUID, request: ResetPasswordRequest) {
+    fun create(username: String, request: TeamRequest): TeamResponse {
         val (_, org) = currentUser.teamManager(username)
-        findMember(org, userId).passwordHash = passwordEncoder.encode(request.newPassword)
-    }
-
-    fun delete(username: String, userId: UUID) {
-        val (me, org) = currentUser.teamManager(username)
-        val user = findMember(org, userId)
-        if (user.id == me.id) throw BadRequestException("You can't delete your own account")
-        if (user.role == UserRole.ORG_ADMIN && user.active) requireAnotherAdmin(org)
-        deleteUser(user)
-    }
-
-    @Transactional(readOnly = true)
-    fun company(username: String): OrgResponse = orgService.toResponse(currentUser.orgMember(username).second)
-
-    fun updateCompany(username: String, request: UpdateOrgRequest): OrgResponse {
-        val (_, org) = currentUser.teamManager(username)
-        return orgService.applyUpdate(org, request)
-    }
-
-    // ── shared with the super admin ─────────────────────────────────────────
-
-    fun createEmployee(org: Organization, request: CreateEmployeeRequest): AppUser {
-        requireOrgRole(request.role)
-        val uname = request.username.trim()
-        if (userRepository.existsByUsername(uname)) throw ConflictException("Username '$uname' is already taken")
-        return userRepository.save(
-            AppUser(
-                username = uname,
-                passwordHash = passwordEncoder.encode(request.password),
-                fullName = request.fullName.trim(),
-                email = request.email.clean(),
-                phone = request.phone.clean(),
-                role = request.role,
-                organization = org
-            )
+        val name = request.name.trim()
+        if (teamRepository.existsByOrganizationIdAndNameIgnoreCase(org.id!!, name)) {
+            throw ConflictException("A team called '$name' already exists")
+        }
+        val team = teamRepository.save(
+            Team(organization = org, name = name, description = request.description.clean(), members = members(org, request.memberIds))
         )
+        chatService.ensureTeamChannel(team)
+        return team.toResponse(0)
     }
 
-    /** Removes a person but keeps the orders and history they touched. */
-    fun deleteUser(user: AppUser) {
-        orderRepository.clearAssignee(user.id!!)
-        orderRepository.clearCreatedBy(user.id)
-        updateRepository.clearAuthor(user.id)
-        userRepository.delete(user)
-    }
-
-    @Transactional(readOnly = true)
-    fun employeesOf(orgId: UUID): List<EmployeeResponse> {
-        val orders = orderRepository.findByOrganizationId(orgId)
-        val updates = updateRepository.countByAuthorForOrg(orgId).associate { it.authorId to it.count }
-        return userRepository.findByOrganizationIdOrderByFullNameAsc(orgId).map { u ->
-            val mine = orders.filter { it.assignedTo?.id == u.id }
-            EmployeeResponse(
-                id = u.id!!, username = u.username, fullName = u.fullName, email = u.email, phone = u.phone,
-                role = u.role, active = u.active, createdAt = u.createdAt, lastLoginAt = u.lastLoginAt,
-                activeAssigned = mine.count { !it.status.isTerminal }.toLong(),
-                delivered = mine.count { it.status == OrderStatus.DELIVERED }.toLong(),
-                updatesPosted = updates[u.id] ?: 0
-            )
+    fun update(username: String, teamId: UUID, request: TeamRequest): TeamResponse {
+        val (_, org) = currentUser.teamManager(username)
+        val team = find(org, teamId)
+        val name = request.name.trim()
+        if (!name.equals(team.name, ignoreCase = true) && teamRepository.existsByOrganizationIdAndNameIgnoreCase(org.id!!, name)) {
+            throw ConflictException("A team called '$name' already exists")
         }
+        team.name = name
+        team.description = request.description.clean()
+        team.members.clear()
+        team.members.addAll(members(org, request.memberIds))
+        val active = orderRepository.findByOrganizationId(org.id!!).count { it.team?.id == team.id && !it.status.isTerminal }
+        return team.toResponse(active.toLong())
     }
 
-    fun findMember(org: Organization, userId: UUID): AppUser =
-        userRepository.findById(userId)
-            .filter { it.organization?.id == org.id }
-            .orElseThrow { NotFoundException("Employee not found") }
-
-    private fun requireOrgRole(role: UserRole) {
-        if (!role.isOrgMember) throw BadRequestException("Role must be ORG_ADMIN, DISPATCHER or DRIVER")
+    /** Orders keep existing (team cleared); the team's chat is deleted. */
+    fun delete(username: String, teamId: UUID) {
+        val (_, org) = currentUser.teamManager(username)
+        val team = find(org, teamId)
+        orderRepository.clearTeam(team.id!!)
+        chatService.deleteTeamChannel(team.id)
+        teamRepository.delete(team)
     }
 
-    private fun requireAnotherAdmin(org: Organization) {
-        if (userRepository.countByOrganizationIdAndRoleAndActiveTrue(org.id!!, UserRole.ORG_ADMIN) <= 1) {
-            throw BadRequestException("A company needs at least one active admin")
+    fun find(org: Organization, teamId: UUID): Team =
+        teamRepository.findById(teamId).filter { it.organization.id == org.id }
+            .orElseThrow { NotFoundException("Team not found") }
+
+    private fun members(org: Organization, ids: List<UUID>): MutableSet<AppUser> {
+        if (ids.isEmpty()) return mutableSetOf()
+        val users = userRepository.findAllById(ids.distinct())
+        if (users.size != ids.distinct().size || users.any { it.organization?.id != org.id }) {
+            throw NotFoundException("One or more employees were not found")
         }
+        return users.toMutableSet()
     }
+
+    private fun Team.toResponse(activeOrders: Long) = TeamResponse(
+        id = id!!,
+        name = name,
+        description = description,
+        members = members.sortedBy { it.fullName.lowercase() }.map { UserSummary(it.id!!, it.fullName, it.username) },
+        activeOrders = activeOrders,
+        createdAt = createdAt
+    )
 
     private fun String?.clean(): String? = this?.trim()?.ifBlank { null }
 }

@@ -239,4 +239,83 @@ class ApiIntegrationTest {
         assertEquals(2, company["employeeCount"].asInt())
         assertEquals("Acme Renamed", mvc.perform(get("/api/org/company").auth(dispatcher)).body()["name"].asText())
     }
+
+    @Test
+    fun `teams, several admins, and internal chat`() {
+        val admin = login("superadmin", "admin123")
+        val (_, orgAdmin) = newOrg(admin)
+        val (_, admin2) = newEmployee(orgAdmin, "ORG_ADMIN", "Second Admin")
+        val (northDriverId, northDriver) = newEmployee(orgAdmin, "DRIVER", "Nora North")
+        val (southDriverId, southDriver) = newEmployee(admin2, "DRIVER", "Sam South")   // a second admin can manage the team too
+
+        // Two teams; a person can be in several.
+        val north = mvc.perform(post("/api/org/teams").auth(orgAdmin)
+            .json(mapOf("name" to "North", "description" to "North region", "memberIds" to listOf(northDriverId))))
+            .andExpect(status().isCreated).body()["id"].asText()
+        val south = mvc.perform(post("/api/org/teams").auth(admin2)
+            .json(mapOf("name" to "South", "memberIds" to listOf(southDriverId, northDriverId))))
+            .andExpect(status().isCreated).body()["id"].asText()
+        mvc.perform(post("/api/org/teams").auth(northDriver).json(mapOf("name" to "Nope"))).andExpect(status().isForbidden)
+        mvc.perform(post("/api/org/teams").auth(orgAdmin).json(mapOf("name" to "north"))).andExpect(status().isConflict)
+        val nora = mvc.perform(get("/api/org/team").auth(orgAdmin)).body().first { it["id"].asText() == northDriverId }
+        assertEquals(2, nora["teams"].size())
+
+        // Orders can belong to a team and be filtered by it.
+        val orderId = mvc.perform(post("/api/org/orders").auth(orgAdmin)
+            .json(mapOf("customerName" to "Tia Team", "origin" to "A", "destination" to "B", "teamId" to north)))
+            .andExpect(status().isCreated).body().let { assertEquals("North", it["team"]["name"].asText()); it["id"].asText() }
+        assertEquals(1, mvc.perform(get("/api/org/orders?team=$north").auth(orgAdmin)).body().size())
+        assertEquals(0, mvc.perform(get("/api/org/orders?team=$south").auth(orgAdmin)).body().size())
+
+        // Channels: General for all; team channels for members (+ admins).
+        fun channels(token: String) = mvc.perform(get("/api/org/chat/channels").auth(token)).andExpect(status().isOk).body()
+        val samChannels = channels(southDriver).map { it["name"].asText() }
+        assertEquals(listOf("General", "South"), samChannels)
+        assertEquals(listOf("General", "North", "South"), channels(orgAdmin).map { it["name"].asText() })
+        val northChannel = channels(orgAdmin).first { it["name"].asText() == "North" }["id"].asText()
+        mvc.perform(get("/api/org/chat/channels/$northChannel/messages").auth(southDriver)).andExpect(status().isNotFound)
+        mvc.perform(post("/api/org/chat/channels/$northChannel/messages").auth(southDriver).json(mapOf("body" to "hi")))
+            .andExpect(status().isNotFound)
+
+        // Post, unread counts, mark read, polling with `after`.
+        val general = channels(orgAdmin).first { it["type"].asText() == "GENERAL" }["id"].asText()
+        val first = mvc.perform(post("/api/org/chat/channels/$general/messages").auth(orgAdmin).json(mapOf("body" to "Morning all!")))
+            .andExpect(status().isCreated).body()
+        assertEquals(1, channels(southDriver).first { it["id"].asText() == general }["unread"].asInt())
+        assertEquals(0, channels(orgAdmin).first { it["id"].asText() == general }["unread"].asInt(), "own messages aren't unread")
+        mvc.perform(post("/api/org/chat/channels/$general/messages").auth(southDriver).json(mapOf("body" to "Morning!")))
+        val polled = mvc.perform(get("/api/org/chat/channels/$general/messages").param("after", first["createdAt"].asText()).auth(orgAdmin)).body()
+        assertEquals(listOf("Morning!"), polled["messages"].map { it["body"].asText() })
+        mvc.perform(post("/api/org/chat/channels/$general/read").auth(southDriver)).andExpect(status().isNoContent)
+        assertEquals(0, channels(southDriver).first { it["id"].asText() == general }["unread"].asInt())
+        mvc.perform(post("/api/org/chat/channels/$general/messages").auth(orgAdmin).json(mapOf("body" to "  "))).andExpect(status().isBadRequest)
+
+        // Direct messages: private to the two people; opening twice gives the same conversation.
+        val dm = mvc.perform(post("/api/org/chat/direct").auth(northDriver).json(mapOf("userId" to southDriverId))).andExpect(status().isOk).body()
+        assertEquals("Sam South", dm["name"].asText())
+        val dmAgain = mvc.perform(post("/api/org/chat/direct").auth(southDriver).json(mapOf("userId" to northDriverId))).body()
+        assertEquals(dm["id"].asText(), dmAgain["id"].asText())
+        val dmMsg = mvc.perform(post("/api/org/chat/channels/${dm["id"].asText()}/messages").auth(northDriver).json(mapOf("body" to "Swap shifts?")))
+            .andExpect(status().isCreated).body()
+        mvc.perform(get("/api/org/chat/channels/${dm["id"].asText()}/messages").auth(orgAdmin)).andExpect(status().isNotFound)
+
+        // Deleting messages: own yes, others' no (unless admin).
+        mvc.perform(delete("/api/org/chat/messages/${first["id"].asText()}").auth(southDriver)).andExpect(status().isForbidden)
+        mvc.perform(delete("/api/org/chat/messages/${dmMsg["id"].asText()}").auth(northDriver)).andExpect(status().isNoContent)
+
+        // Removing a person keeps their messages; deleting a team keeps its orders.
+        mvc.perform(delete("/api/org/team/$southDriverId").auth(orgAdmin)).andExpect(status().isNoContent)
+        val history = mvc.perform(get("/api/org/chat/channels/$general/messages").auth(orgAdmin)).body()["messages"]
+        assertTrue(history.any { it["body"].asText() == "Morning!" && it["authorName"].isNull })
+        mvc.perform(delete("/api/org/teams/$north").auth(orgAdmin)).andExpect(status().isNoContent)
+        assertTrue(mvc.perform(get("/api/org/orders/$orderId").auth(orgAdmin)).body()["team"].isNull)
+
+        // The super admin can add another admin, and delete a company with all its chat.
+        val orgId = mvc.perform(get("/api/admin/orgs").auth(admin)).body().first { it["employeeCount"].asInt() == 3 && it["orderCount"].asInt() == 1 }["id"].asText()
+        mvc.perform(post("/api/admin/orgs/$orgId/users").auth(admin)
+            .json(mapOf("fullName" to "Rescue Admin", "username" to "rescue_" + UUID.randomUUID().toString().take(6), "password" to "password123", "role" to "ORG_ADMIN")))
+            .andExpect(status().isCreated)
+        mvc.perform(delete("/api/admin/orgs/$orgId").auth(admin)).andExpect(status().isNoContent)
+        mvc.perform(get("/api/org/chat/channels").auth(orgAdmin)).andExpect(status().isUnauthorized)
+    }
 }
