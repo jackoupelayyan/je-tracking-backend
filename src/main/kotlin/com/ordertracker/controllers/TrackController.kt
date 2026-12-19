@@ -1,8 +1,7 @@
 package com.ordertracker.controllers
 
-import com.ordertracker.dto.OrderResponse
+import com.ordertracker.dto.PublicOrderResponse
 import com.ordertracker.services.OrderService
-import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 
 @RestController
@@ -10,11 +9,12 @@ import org.springframework.web.bind.annotation.*
 class TrackController(private val orderService: OrderService) {
 
     @GetMapping("/{trackingNumber}")
-    fun track(@PathVariable trackingNumber: String): ResponseEntity<OrderResponse> {
-        return try {
-            ResponseEntity.ok(orderService.getOrderByTracking(trackingNumber.uppercase()))
-        } catch (e: NoSuchElementException) {
-            ResponseEntity.notFound().build()
-        }
-    }
+    fun track(@PathVariable trackingNumber: String): PublicOrderResponse =
+        orderService.getPublicOrder(trackingNumber)
+}
+
+@RestController
+class HealthController {
+    @GetMapping("/api/health")
+    fun health() = mapOf("status" to "UP")
 }

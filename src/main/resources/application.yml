@@ -1,26 +1,47 @@
+# Every value can be overridden with an environment variable (shown in ${...}).
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/ordertracker
-    username: postgres
-    password: yourpassword
-    driver-class-name: org.postgresql.Driver
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ordertracker}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:yourpassword}
   jpa:
     hibernate:
       ddl-auto: update
+    open-in-view: false
     show-sql: false
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
-        format_sql: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
 
 app:
   jwt:
-    secret: "your-very-long-secret-key-change-this-in-production-min-256-bits"
-    expiration-ms: 86400000   # 24 hours
+    secret: ${JWT_SECRET:your-very-long-secret-key-change-this-in-production-min-256-bits}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}   # 24 hours
+  admin:
+    username: ${ADMIN_USERNAME:superadmin}
+    password: ${ADMIN_PASSWORD:admin123}
+  cors:
+    # Comma-separated origin patterns allowed to call the API from a browser.
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 
 server:
-  port: 8080
+  port: ${PORT:8080}
 
+logging:
+  level:
+    com.ordertracker: INFO
+
+---
+# `dev` profile: run locally with no PostgreSQL needed (data kept in ./data).
+# Start with: ./gradlew bootRun --args='--spring.profiles.active=dev'
+spring:
+  config:
+    activate:
+      on-profile: dev
+  datasource:
+    url: jdbc:h2:file:./data/ordertracker;MODE=PostgreSQL;AUTO_SERVER=TRUE
+    username: sa
+    password: ""
 logging:
   level:
     com.ordertracker: DEBUG

@@ -24,12 +24,14 @@ class JwtAuthFilter(
     ) {
         val authHeader = request.getHeader("Authorization")
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            val token = authHeader.substring(7)
-            if (jwtUtils.validateToken(token)) {
-                val username = jwtUtils.getUsernameFromToken(token)
-                val role = jwtUtils.getRoleFromToken(token)
-                val authorities = listOf(SimpleGrantedAuthority("ROLE_$role"))
-                val auth = UsernamePasswordAuthenticationToken(username, null, authorities)
+            val claims = jwtUtils.parse(authHeader.substring(7))
+            // The account must still exist: a deleted organization's token stops working at once.
+            // Its role is read from the database, not trusted from the token.
+            val org = claims?.subject?.let { orgRepository.findByUsername(it).orElse(null) }
+            if (org != null) {
+                val auth = UsernamePasswordAuthenticationToken(
+                    org.username, null, listOf(SimpleGrantedAuthority("ROLE_${org.role.name}"))
+                )
                 auth.details = WebAuthenticationDetailsSource().buildDetails(request)
                 SecurityContextHolder.getContext().authentication = auth
             }

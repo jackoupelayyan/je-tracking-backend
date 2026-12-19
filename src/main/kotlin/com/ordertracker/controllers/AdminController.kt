@@ -1,8 +1,10 @@
 package com.ordertracker.controllers
 
 import com.ordertracker.dto.*
-import com.ordertracker.services.OrgService
+import com.ordertracker.models.OrderStatus
 import com.ordertracker.services.OrderService
+import com.ordertracker.services.OrgService
+import jakarta.validation.Valid
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 import java.util.UUID
@@ -13,19 +15,25 @@ class AdminController(
     private val orgService: OrgService,
     private val orderService: OrderService
 ) {
+    @GetMapping("/stats")
+    fun stats(): AdminStatsResponse = orderService.adminStats()
 
     @PostMapping("/orgs")
-    fun createOrg(@RequestBody request: CreateOrgRequest): ResponseEntity<OrgResponse> {
-        return try {
-            ResponseEntity.ok(orgService.createOrg(request))
-        } catch (e: IllegalArgumentException) {
-            ResponseEntity.badRequest().build()
-        }
-    }
+    fun createOrg(@Valid @RequestBody request: CreateOrgRequest): ResponseEntity<OrgResponse> =
+        ResponseEntity.status(201).body(orgService.createOrg(request))
 
     @GetMapping("/orgs")
-    fun getAllOrgs(): ResponseEntity<List<OrgResponse>> =
-        ResponseEntity.ok(orgService.getAllOrgs())
+    fun getAllOrgs(): List<OrgResponse> = orgService.getAllOrgs()
+
+    @PutMapping("/orgs/{id}")
+    fun updateOrg(@PathVariable id: UUID, @Valid @RequestBody request: UpdateOrgRequest): OrgResponse =
+        orgService.updateOrg(id, request)
+
+    @PatchMapping("/orgs/{id}/password")
+    fun resetPassword(@PathVariable id: UUID, @Valid @RequestBody request: ResetPasswordRequest): ResponseEntity<Void> {
+        orgService.resetPassword(id, request)
+        return ResponseEntity.noContent().build()
+    }
 
     @DeleteMapping("/orgs/{id}")
     fun deleteOrg(@PathVariable id: UUID): ResponseEntity<Void> {
@@ -34,6 +42,8 @@ class AdminController(
     }
 
     @GetMapping("/orders")
-    fun getAllOrders(): ResponseEntity<List<OrderResponse>> =
-        ResponseEntity.ok(orderService.getAllOrders())
+    fun getAllOrders(
+        @RequestParam(required = false) status: OrderStatus?,
+        @RequestParam(required = false) q: String?
+    ): List<OrderResponse> = orderService.getAllOrders(status, q)
 }

@@ -1,6 +1,8 @@
 package com.ordertracker.services
 
 import com.ordertracker.dto.*
+import com.ordertracker.exceptions.ConflictException
+import com.ordertracker.exceptions.NotFoundException
 import com.ordertracker.models.*
 import com.ordertracker.repositories.*
 import org.springframework.security.crypto.password.PasswordEncoder
@@ -12,30 +14,56 @@ import java.util.UUID
 @Transactional
 class OrgService(
     private val orgRepository: OrganizationRepository,
+    private val orderRepository: OrderRepository,
     private val passwordEncoder: PasswordEncoder
 ) {
     fun createOrg(request: CreateOrgRequest): OrgResponse {
-        if (orgRepository.existsByUsername(request.username)) {
-            throw IllegalArgumentException("Username '${request.username}' is already taken")
+        val username = request.username.trim()
+        if (orgRepository.existsByUsername(username)) {
+            throw ConflictException("Username '$username' is already taken")
         }
         val org = Organization(
-            name = request.name,
-            username = request.username,
+            name = request.name.trim(),
+            username = username,
             passwordHash = passwordEncoder.encode(request.password),
+            contactEmail = request.contactEmail?.trim()?.ifBlank { null },
             role = UserRole.ORG
         )
-        val saved = orgRepository.save(org)
-        return saved.toResponse()
+        return orgRepository.save(org).toResponse()
     }
 
+    @Transactional(readOnly = true)
     fun getAllOrgs(): List<OrgResponse> =
-        orgRepository.findAll()
-            .filter { it.role == UserRole.ORG }
-            .map { it.toResponse() }
+        orgRepository.findByRoleOrderByCreatedAtDesc(UserRole.ORG).map { it.toResponse() }
+
+    fun updateOrg(id: UUID, request: UpdateOrgRequest): OrgResponse {
+        val org = findOrg(id)
+        org.name = request.name.trim()
+        org.contactEmail = request.contactEmail?.trim()?.ifBlank { null }
+        return org.toResponse()
+    }
+
+    fun resetPassword(id: UUID, request: ResetPasswordRequest) {
+        findOrg(id).passwordHash = passwordEncoder.encode(request.newPassword)
+    }
 
     fun deleteOrg(id: UUID) {
-        orgRepository.deleteById(id)
+        orgRepository.delete(findOrg(id))
     }
 
-    private fun Organization.toResponse() = OrgResponse(id, name, username, createdAt)
+    /** Only ORG accounts are managed here; the super admin can't be edited or deleted through it. */
+    private fun findOrg(id: UUID): Organization =
+        orgRepository.findById(id)
+            .filter { it.role == UserRole.ORG }
+            .orElseThrow { NotFoundException("Organization not found") }
+
+    private fun Organization.toResponse() = OrgResponse(
+        id = id!!,
+        name = name,
+        username = username,
+        contactEmail = contactEmail,
+        createdAt = createdAt,
+        orderCount = orderRepository.countByOrganizationId(id),
+        activeOrderCount = orderRepository.countActiveByOrganizationId(id)
+    )
 }

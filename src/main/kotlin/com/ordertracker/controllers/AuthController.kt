@@ -1,9 +1,10 @@
 package com.ordertracker.controllers
 
-import com.ordertracker.dto.LoginRequest
-import com.ordertracker.dto.LoginResponse
+import com.ordertracker.dto.*
 import com.ordertracker.services.AuthService
+import jakarta.validation.Valid
 import org.springframework.http.ResponseEntity
+import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.web.bind.annotation.*
 
 @RestController
@@ -11,11 +12,17 @@ import org.springframework.web.bind.annotation.*
 class AuthController(private val authService: AuthService) {
 
     @PostMapping("/login")
-    fun login(@RequestBody request: LoginRequest): ResponseEntity<LoginResponse> {
-        return try {
-            ResponseEntity.ok(authService.login(request))
-        } catch (e: IllegalArgumentException) {
-            ResponseEntity.status(401).build()
-        }
+    fun login(@Valid @RequestBody request: LoginRequest): LoginResponse = authService.login(request)
+
+    @GetMapping("/me")
+    fun me(@AuthenticationPrincipal username: String): MeResponse = authService.me(username)
+
+    @PostMapping("/change-password")
+    fun changePassword(
+        @AuthenticationPrincipal username: String,
+        @Valid @RequestBody request: ChangePasswordRequest
+    ): ResponseEntity<Void> {
+        authService.changePassword(username, request)
+        return ResponseEntity.noContent().build()
     }
 }

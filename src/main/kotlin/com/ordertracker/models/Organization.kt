@@ -8,21 +8,26 @@ enum class UserRole {
     SUPER_ADMIN, ORG
 }
 
+// Plain class (not `data class`): JPA entities with bidirectional relations must not
+// generate equals/hashCode/toString over their associations (infinite recursion / lazy loads).
 @Entity
 @Table(name = "organizations")
-data class Organization(
+class Organization(
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
-    val id: UUID = UUID.randomUUID(),
+    val id: UUID? = null,
 
     @Column(nullable = false, unique = true)
     val username: String,
 
     @Column(nullable = false)
-    val passwordHash: String,
+    var passwordHash: String,
 
     @Column(nullable = false)
-    val name: String,
+    var name: String,
+
+    @Column
+    var contactEmail: String? = null,
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -31,6 +36,10 @@ data class Organization(
     @Column(nullable = false)
     val createdAt: LocalDateTime = LocalDateTime.now(),
 
-    @OneToMany(mappedBy = "organization", cascade = [CascadeType.ALL], fetch = FetchType.LAZY)
-    val orders: List<Order> = emptyList()
-)
+    @OneToMany(mappedBy = "organization", cascade = [CascadeType.ALL], orphanRemoval = true, fetch = FetchType.LAZY)
+    val orders: MutableList<Order> = mutableListOf()
+) {
+    override fun equals(other: Any?) = other is Organization && id != null && id == other.id
+    override fun hashCode() = javaClass.hashCode()
+    override fun toString() = "Organization(id=$id, username=$username)"
+}
