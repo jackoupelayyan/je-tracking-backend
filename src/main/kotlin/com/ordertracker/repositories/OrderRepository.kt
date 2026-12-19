@@ -4,6 +4,7 @@ import com.ordertracker.models.Order
 import com.ordertracker.models.OrderStatus
 import org.springframework.data.jpa.repository.EntityGraph
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.stereotype.Repository
 import java.time.LocalDateTime
@@ -17,16 +18,16 @@ interface StatusCount {
 
 @Repository
 interface OrderRepository : JpaRepository<Order, UUID> {
-    @EntityGraph(attributePaths = ["organization", "updates"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
     fun findByTrackingNumber(trackingNumber: String): Optional<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
     fun findByOrganizationIdOrderByCreatedAtDesc(orgId: UUID): List<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
     fun findAllByOrderByCreatedAtDesc(): List<Order>
 
-    @EntityGraph(attributePaths = ["organization", "updates"])
+    @EntityGraph(attributePaths = ["organization", "updates", "updates.author", "assignedTo", "createdBy"])
     fun findWithDetailsById(id: UUID): Optional<Order>
 
     fun existsByTrackingNumber(trackingNumber: String): Boolean
@@ -36,19 +37,19 @@ interface OrderRepository : JpaRepository<Order, UUID> {
     @Query("select count(o) from Order o where o.organization.id = :orgId and o.status not in (com.ordertracker.models.OrderStatus.DELIVERED, com.ordertracker.models.OrderStatus.CANCELLED)")
     fun countActiveByOrganizationId(orgId: UUID): Long
 
-    @Query("select o.status as status, count(o) as count from Order o where o.organization.id = :orgId group by o.status")
-    fun countByStatusForOrg(orgId: UUID): List<StatusCount>
-
     @Query("select o.status as status, count(o) as count from Order o group by o.status")
     fun countByStatus(): List<StatusCount>
 
-    fun countByOrganizationIdAndCreatedAtAfter(orgId: UUID, after: LocalDateTime): Long
-
     fun countByCreatedAtAfter(after: LocalDateTime): Long
 
-    @Query(
-        "select count(o) from Order o where o.organization.id = :orgId " +
-            "and o.status = com.ordertracker.models.OrderStatus.DELIVERED and o.updatedAt > :after"
-    )
-    fun countDeliveredSince(orgId: UUID, after: LocalDateTime): Long
+    /** Plain list (no fetch graph) for bulk deletes. */
+    fun findByOrganizationId(orgId: UUID): List<Order>
+
+    @Modifying
+    @Query("update Order o set o.assignedTo = null where o.assignedTo.id = :userId")
+    fun clearAssignee(userId: UUID)
+
+    @Modifying
+    @Query("update Order o set o.createdBy = null where o.createdBy.id = :userId")
+    fun clearCreatedBy(userId: UUID)
 }

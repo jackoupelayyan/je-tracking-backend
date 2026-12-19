@@ -5,22 +5,33 @@ import com.ordertracker.exceptions.BadRequestException
 import com.ordertracker.exceptions.NotFoundException
 import com.ordertracker.models.*
 import com.ordertracker.repositories.*
+import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.security.SecureRandom
 import java.time.LocalDateTime
 import java.util.UUID
 
+/**
+ * Orders seen by company employees:
+ * - ORG_ADMIN and DISPATCHER see and manage every order of their company.
+ * - DRIVER sees only orders assigned to them and can only post updates on those.
+ */
 @Service
 @Transactional
 class OrderService(
     private val orderRepository: OrderRepository,
-    private val orgRepository: OrganizationRepository
+    private val orgRepository: OrganizationRepository,
+    private val userRepository: UserRepository,
+    private val updateRepository: OrderUpdateRepository,
+    private val currentUser: CurrentUser,
+    private val teamService: TeamService
 ) {
     private val random = SecureRandom()
 
-    fun createOrder(orgUsername: String, request: CreateOrderRequest): OrderResponse {
-        val org = findOrgByUsername(orgUsername)
+    fun createOrder(username: String, request: CreateOrderRequest): OrderResponse {
+        val (me, org) = currentUser.orderManager(username)
+        val assignee = request.assignedToId?.let { assignable(org, it) }
         val order = Order(
             trackingNumber = generateUniqueTrackingNumber(),
             organization = org,
@@ -30,25 +41,34 @@ class OrderService(
             origin = request.origin.trim(),
             destination = request.destination.trim(),
             description = request.description.clean(),
-            estimatedDelivery = request.estimatedDelivery
+            estimatedDelivery = request.estimatedDelivery,
+            assignedTo = assignee,
+            createdBy = me
         )
         order.updates.add(
-            OrderUpdate(order = order, message = "Order created", location = order.origin, status = OrderStatus.PENDING)
+            OrderUpdate(order = order, message = "Order created", location = order.origin, status = OrderStatus.PENDING, author = me)
         )
+        assignee?.let { order.updates.add(note(order, me, "Assigned to ${it.fullName}")) }
         return orderRepository.save(order).toResponse()
     }
 
+    /**
+     * @param assignee "me", "unassigned", or an employee id. Ignored for drivers, who always see only their own.
+     */
     @Transactional(readOnly = true)
-    fun getOrdersByOrg(orgUsername: String, status: OrderStatus?, query: String?): List<OrderResponse> {
-        val org = findOrgByUsername(orgUsername)
-        return orderRepository.findByOrganizationIdOrderByCreatedAtDesc(org.id!!)
+    fun getOrdersForUser(username: String, status: OrderStatus?, query: String?, assignee: String?): List<OrderResponse> {
+        val (me, org) = currentUser.orgMember(username)
+        return visibleOrders(me, org)
+            .filterAssignee(if (me.role == UserRole.DRIVER) null else assignee, me)
             .filter(status, query)
             .map { it.toResponse() }
     }
 
     @Transactional(readOnly = true)
-    fun getOrderForOrg(orderId: UUID, orgUsername: String): OrderResponse =
-        findOwnedOrder(orderId, orgUsername).toResponse()
+    fun getOrderForUser(orderId: UUID, username: String): OrderResponse {
+        val (me, org) = currentUser.orgMember(username)
+        return findVisibleOrder(orderId, me, org).toResponse()
+    }
 
     @Transactional(readOnly = true)
     fun getPublicOrder(trackingNumber: String): PublicOrderResponse {
@@ -61,8 +81,9 @@ class OrderService(
     fun getAllOrders(status: OrderStatus?, query: String?): List<OrderResponse> =
         orderRepository.findAllByOrderByCreatedAtDesc().filter(status, query).map { it.toResponse() }
 
-    fun updateOrder(orderId: UUID, orgUsername: String, request: UpdateOrderRequest): OrderResponse {
-        val order = findOwnedOrder(orderId, orgUsername)
+    fun updateOrder(orderId: UUID, username: String, request: UpdateOrderRequest): OrderResponse {
+        val (me, org) = currentUser.orderManager(username)
+        val order = findVisibleOrder(orderId, me, org)
         order.customerName = request.customerName.trim()
         order.customerPhone = request.customerPhone.clean()
         order.customerEmail = request.customerEmail.clean()
@@ -70,42 +91,59 @@ class OrderService(
         order.destination = request.destination.trim()
         order.description = request.description.clean()
         order.estimatedDelivery = request.estimatedDelivery
+        changeAssignee(order, me, request.assignedToId?.let { assignable(org, it) })
         order.touch()
-        return order.toResponse()
+        return orderRepository.saveAndFlush(order).toResponse()
     }
 
-    fun deleteOrder(orderId: UUID, orgUsername: String) {
-        orderRepository.delete(findOwnedOrder(orderId, orgUsername))
+    fun assign(orderId: UUID, username: String, request: AssignRequest): OrderResponse {
+        val (me, org) = currentUser.orderManager(username)
+        val order = findVisibleOrder(orderId, me, org)
+        changeAssignee(order, me, request.userId?.let { assignable(org, it) })
+        order.touch()
+        return orderRepository.saveAndFlush(order).toResponse()
     }
 
-    fun addUpdate(orderId: UUID, orgUsername: String, request: OrderUpdateRequest): OrderResponse {
-        val order = findOwnedOrder(orderId, orgUsername)
+    fun deleteOrder(orderId: UUID, username: String) {
+        val (me, org) = currentUser.orderManager(username)
+        orderRepository.delete(findVisibleOrder(orderId, me, org))
+    }
+
+    fun addUpdate(orderId: UUID, username: String, request: OrderUpdateRequest): OrderResponse {
+        val (me, org) = currentUser.orgMember(username)
+        val order = findVisibleOrder(orderId, me, org)
+        if (request.internalNote && request.status != null) {
+            throw BadRequestException("A status change is always public; post it without the internal-note option")
+        }
         request.status?.let { order.status = it }
         order.updates.add(
             OrderUpdate(
                 order = order,
                 message = request.message.trim(),
                 location = request.location.clean(),
-                status = order.status
+                status = order.status,
+                author = me,
+                internalNote = request.internalNote
             )
         )
         order.touch()
         return orderRepository.saveAndFlush(order).toResponse()
     }
 
-    fun updateStatus(orderId: UUID, orgUsername: String, request: UpdateStatusRequest): OrderResponse {
-        val order = findOwnedOrder(orderId, orgUsername)
+    fun updateStatus(orderId: UUID, username: String, request: UpdateStatusRequest): OrderResponse {
+        val (me, org) = currentUser.orgMember(username)
+        val order = findVisibleOrder(orderId, me, org)
         if (order.status == request.status && request.message.isNullOrBlank()) {
             throw BadRequestException("Order is already ${request.status.label}")
         }
         order.status = request.status
-        // Every status change is recorded on the public timeline.
         order.updates.add(
             OrderUpdate(
                 order = order,
                 message = request.message.clean() ?: "Status changed to ${request.status.label}",
                 location = request.location.clean(),
-                status = request.status
+                status = request.status,
+                author = me
             )
         )
         order.touch()
@@ -113,23 +151,48 @@ class OrderService(
     }
 
     @Transactional(readOnly = true)
-    fun orgStats(orgUsername: String): OrgStatsResponse {
-        val org = findOrgByUsername(orgUsername)
-        val byStatus = fillStatuses(orderRepository.countByStatusForOrg(org.id!!))
+    fun orgStats(username: String): OrgStatsResponse {
+        val (me, org) = currentUser.orgMember(username)
+        val orders = visibleOrders(me, org)
         val weekAgo = LocalDateTime.now().minusDays(7)
+        val byStatus = OrderStatus.entries.associateWith { s -> orders.count { it.status == s }.toLong() }
         return OrgStatsResponse(
-            total = byStatus.values.sum(),
+            total = orders.size.toLong(),
             byStatus = byStatus,
-            createdLast7Days = orderRepository.countByOrganizationIdAndCreatedAtAfter(org.id, weekAgo),
-            deliveredLast7Days = orderRepository.countDeliveredSince(org.id, weekAgo)
+            createdLast7Days = orders.count { it.createdAt.isAfter(weekAgo) }.toLong(),
+            deliveredLast7Days = orders.count {
+                it.status == OrderStatus.DELIVERED && (it.updatedAt ?: it.createdAt).isAfter(weekAgo)
+            }.toLong(),
+            unassignedActive = orders.count { !it.status.isTerminal && it.assignedTo == null }.toLong()
         )
+    }
+
+    /** Latest timeline entries across the company (drivers: only their own orders). */
+    @Transactional(readOnly = true)
+    fun activity(username: String, limit: Int): List<ActivityResponse> {
+        val (me, org) = currentUser.orgMember(username)
+        val size = limit.coerceIn(1, 200)
+        // Drivers: over-fetch then keep their orders. Fine at this scale; a query would be better for huge fleets.
+        val page = PageRequest.of(0, if (me.role == UserRole.DRIVER) size * 5 else size)
+        return updateRepository.findRecentForOrg(org.id!!, page)
+            .filter { me.role != UserRole.DRIVER || it.order.assignedTo?.id == me.id }
+            .take(size)
+            .map {
+                ActivityResponse(
+                    id = it.id!!, message = it.message, location = it.location, status = it.status,
+                    internalNote = it.isInternal, authorName = it.author?.fullName, createdAt = it.createdAt,
+                    orderId = it.order.id!!, trackingNumber = it.order.trackingNumber, customerName = it.order.customerName
+                )
+            }
     }
 
     @Transactional(readOnly = true)
     fun adminStats(): AdminStatsResponse {
-        val byStatus = fillStatuses(orderRepository.countByStatus())
+        val found = orderRepository.countByStatus().associate { it.status to it.count }
+        val byStatus = OrderStatus.entries.associateWith { found[it] ?: 0L }
         return AdminStatsResponse(
-            totalOrganizations = orgRepository.countByRole(UserRole.ORG),
+            totalOrganizations = orgRepository.count(),
+            totalUsers = userRepository.countByRoleNot(UserRole.SUPER_ADMIN),
             totalOrders = byStatus.values.sum(),
             byStatus = byStatus,
             createdLast7Days = orderRepository.countByCreatedAtAfter(LocalDateTime.now().minusDays(7))
@@ -138,19 +201,44 @@ class OrderService(
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    private fun fillStatuses(counts: List<StatusCount>): Map<OrderStatus, Long> {
-        val found = counts.associate { it.status to it.count }
-        return OrderStatus.entries.associateWith { found[it] ?: 0L }
+    private fun visibleOrders(me: AppUser, org: Organization): List<Order> {
+        val all = orderRepository.findByOrganizationIdOrderByCreatedAtDesc(org.id!!)
+        return if (me.role == UserRole.DRIVER) all.filter { it.assignedTo?.id == me.id } else all
     }
 
-    private fun findOrgByUsername(username: String): Organization =
-        orgRepository.findByUsername(username).orElseThrow { NotFoundException("Organization not found") }
-
-    /** Another org's order answers 404, not 403, so order ids can't be probed across orgs. */
-    private fun findOwnedOrder(orderId: UUID, orgUsername: String): Order =
+    /** Orders another company owns, or a driver isn't assigned to, answer 404 so ids can't be probed. */
+    private fun findVisibleOrder(orderId: UUID, me: AppUser, org: Organization): Order =
         orderRepository.findWithDetailsById(orderId)
-            .filter { it.organization.username == orgUsername }
+            .filter { it.organization.id == org.id }
+            .filter { me.role != UserRole.DRIVER || it.assignedTo?.id == me.id }
             .orElseThrow { NotFoundException("Order not found") }
+
+    private fun assignable(org: Organization, userId: UUID): AppUser {
+        val user = teamService.findMember(org, userId)
+        if (!user.active) throw BadRequestException("${user.fullName}'s account is deactivated")
+        return user
+    }
+
+    /** Assignment changes are logged as internal notes, so customers never see employee names. */
+    private fun changeAssignee(order: Order, me: AppUser, assignee: AppUser?) {
+        if (order.assignedTo?.id == assignee?.id) return
+        order.assignedTo = assignee
+        order.updates.add(note(order, me, assignee?.let { "Assigned to ${it.fullName}" } ?: "Unassigned"))
+    }
+
+    private fun note(order: Order, me: AppUser, message: String) =
+        OrderUpdate(order = order, message = message, status = order.status, author = me, internalNote = true)
+
+    private fun List<Order>.filterAssignee(assignee: String?, me: AppUser): List<Order> = when {
+        assignee.isNullOrBlank() -> this
+        assignee == "me" -> filter { it.assignedTo?.id == me.id }
+        assignee == "unassigned" -> filter { it.assignedTo == null }
+        else -> {
+            val id = runCatching { UUID.fromString(assignee) }.getOrNull()
+                ?: throw BadRequestException("assignee must be 'me', 'unassigned' or an employee id")
+            filter { it.assignedTo?.id == id }
+        }
+    }
 
     private fun List<Order>.filter(status: OrderStatus?, query: String?): List<Order> {
         val q = query?.trim()?.lowercase()?.ifBlank { null }
@@ -158,7 +246,7 @@ class OrderService(
             (status == null || o.status == status) &&
                 (q == null || listOfNotNull(
                     o.trackingNumber, o.customerName, o.customerPhone, o.customerEmail,
-                    o.origin, o.destination, o.organization.name
+                    o.origin, o.destination, o.organization.name, o.assignedTo?.fullName
                 ).any { it.lowercase().contains(q) })
         }
     }
@@ -175,7 +263,10 @@ class OrderService(
         return tracking
     }
 
-    private fun OrderUpdate.toResponse() = OrderUpdateResponse(id!!, message, location, status, createdAt)
+    private fun AppUser.summary() = UserSummary(id!!, fullName, username)
+
+    private fun OrderUpdate.toResponse() =
+        OrderUpdateResponse(id!!, message, location, status, isInternal, author?.fullName, createdAt)
 
     private fun Order.toResponse() = OrderResponse(
         id = id!!,
@@ -189,6 +280,8 @@ class OrderService(
         description = description,
         estimatedDelivery = estimatedDelivery,
         status = status,
+        assignedTo = assignedTo?.summary(),
+        createdByName = createdBy?.fullName,
         createdAt = createdAt,
         updatedAt = updatedAt ?: createdAt,
         updates = updates.sortedBy { it.createdAt }.map { it.toResponse() }
@@ -205,7 +298,8 @@ class OrderService(
         status = status,
         createdAt = createdAt,
         updatedAt = updatedAt ?: createdAt,
-        updates = updates.sortedBy { it.createdAt }.map { it.toResponse() }
+        updates = updates.filter { !it.isInternal }.sortedBy { it.createdAt }
+            .map { PublicUpdateResponse(it.id!!, it.message, it.location, it.status, it.createdAt) }
     )
 
     /** "John Michael Doe" -> "John D." */

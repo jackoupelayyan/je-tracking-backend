@@ -1,6 +1,6 @@
 package com.ordertracker.security
 
-import com.ordertracker.repositories.OrganizationRepository
+import com.ordertracker.repositories.UserRepository
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -14,7 +14,7 @@ import org.springframework.web.filter.OncePerRequestFilter
 @Component
 class JwtAuthFilter(
     private val jwtUtils: JwtUtils,
-    private val orgRepository: OrganizationRepository
+    private val userRepository: UserRepository
 ) : OncePerRequestFilter() {
 
     override fun doFilterInternal(
@@ -25,13 +25,15 @@ class JwtAuthFilter(
         val authHeader = request.getHeader("Authorization")
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             val claims = jwtUtils.parse(authHeader.substring(7))
-            // The account must still exist: a deleted organization's token stops working at once.
-            // Its role is read from the database, not trusted from the token.
-            val org = claims?.subject?.let { orgRepository.findByUsername(it).orElse(null) }
-            if (org != null) {
-                val auth = UsernamePasswordAuthenticationToken(
-                    org.username, null, listOf(SimpleGrantedAuthority("ROLE_${org.role.name}"))
-                )
+            // The account must still exist and be active: deleting or deactivating someone
+            // ends their access at once. The role comes from the database, not the token.
+            val user = claims?.subject?.let { userRepository.findByUsername(it).orElse(null) }
+            if (user != null && user.active) {
+                val authorities = buildList {
+                    add(SimpleGrantedAuthority("ROLE_${user.role.name}"))
+                    if (user.role.isOrgMember) add(SimpleGrantedAuthority("ROLE_ORG"))
+                }
+                val auth = UsernamePasswordAuthenticationToken(user.username, null, authorities)
                 auth.details = WebAuthenticationDetailsSource().buildDetails(request)
                 SecurityContextHolder.getContext().authentication = auth
             }

@@ -17,6 +17,10 @@ class AuthController(private val authService: AuthService) {
     @GetMapping("/me")
     fun me(@AuthenticationPrincipal username: String): MeResponse = authService.me(username)
 
+    @PutMapping("/me")
+    fun updateProfile(@AuthenticationPrincipal username: String, @Valid @RequestBody request: UpdateProfileRequest): MeResponse =
+        authService.updateProfile(username, request)
+
     @PostMapping("/change-password")
     fun changePassword(
         @AuthenticationPrincipal username: String,

@@ -5,65 +5,95 @@ import com.ordertracker.exceptions.ConflictException
 import com.ordertracker.exceptions.NotFoundException
 import com.ordertracker.models.*
 import com.ordertracker.repositories.*
+import org.springframework.context.annotation.Lazy
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
+/** Super admin view of companies. */
 @Service
 @Transactional
 class OrgService(
     private val orgRepository: OrganizationRepository,
     private val orderRepository: OrderRepository,
-    private val passwordEncoder: PasswordEncoder
+    private val userRepository: UserRepository,
+    private val passwordEncoder: PasswordEncoder,
+    @Lazy private val teamService: TeamService
 ) {
     fun createOrg(request: CreateOrgRequest): OrgResponse {
-        val username = request.username.trim()
-        if (orgRepository.existsByUsername(username)) {
-            throw ConflictException("Username '$username' is already taken")
+        val adminUsername = request.adminUsername.trim()
+        if (userRepository.existsByUsername(adminUsername)) {
+            throw ConflictException("Username '$adminUsername' is already taken")
         }
-        val org = Organization(
-            name = request.name.trim(),
-            username = username,
-            passwordHash = passwordEncoder.encode(request.password),
-            contactEmail = request.contactEmail?.trim()?.ifBlank { null },
-            role = UserRole.ORG
+        val org = orgRepository.save(
+            Organization(name = request.name.trim(), contactEmail = request.contactEmail.clean(), phone = request.phone.clean())
         )
-        return orgRepository.save(org).toResponse()
+        userRepository.save(
+            AppUser(
+                username = adminUsername,
+                passwordHash = passwordEncoder.encode(request.adminPassword),
+                fullName = request.adminFullName.trim(),
+                email = request.contactEmail.clean(),
+                role = UserRole.ORG_ADMIN,
+                organization = org
+            )
+        )
+        return toResponse(org)
     }
 
     @Transactional(readOnly = true)
-    fun getAllOrgs(): List<OrgResponse> =
-        orgRepository.findByRoleOrderByCreatedAtDesc(UserRole.ORG).map { it.toResponse() }
+    fun getAllOrgs(): List<OrgResponse> = orgRepository.findAllByOrderByCreatedAtDesc().map { toResponse(it) }
 
-    fun updateOrg(id: UUID, request: UpdateOrgRequest): OrgResponse {
-        val org = findOrg(id)
-        org.name = request.name.trim()
-        org.contactEmail = request.contactEmail?.trim()?.ifBlank { null }
-        return org.toResponse()
+    fun updateOrg(id: UUID, request: UpdateOrgRequest): OrgResponse = applyUpdate(findOrg(id), request)
+
+    @Transactional(readOnly = true)
+    fun employees(orgId: UUID): List<EmployeeResponse> = teamService.employeesOf(findOrg(orgId).id!!)
+
+    fun resetUserPassword(userId: UUID, request: ResetPasswordRequest) {
+        findOrgUser(userId).passwordHash = passwordEncoder.encode(request.newPassword)
     }
 
-    fun resetPassword(id: UUID, request: ResetPasswordRequest) {
-        findOrg(id).passwordHash = passwordEncoder.encode(request.newPassword)
+    fun setUserActive(userId: UUID, active: Boolean) {
+        findOrgUser(userId).active = active
     }
 
+    /** Deletes the company with all its orders and employees. */
     fun deleteOrg(id: UUID) {
-        orgRepository.delete(findOrg(id))
+        val org = findOrg(id)
+        orderRepository.deleteAll(orderRepository.findByOrganizationId(org.id!!))
+        orderRepository.flush()
+        userRepository.deleteByOrganizationId(org.id)
+        orgRepository.delete(org)
     }
 
-    /** Only ORG accounts are managed here; the super admin can't be edited or deleted through it. */
-    private fun findOrg(id: UUID): Organization =
-        orgRepository.findById(id)
-            .filter { it.role == UserRole.ORG }
-            .orElseThrow { NotFoundException("Organization not found") }
+    fun applyUpdate(org: Organization, request: UpdateOrgRequest): OrgResponse {
+        org.name = request.name.trim()
+        org.contactEmail = request.contactEmail.clean()
+        org.phone = request.phone.clean()
+        org.address = request.address.clean()
+        return toResponse(org)
+    }
 
-    private fun Organization.toResponse() = OrgResponse(
-        id = id!!,
-        name = name,
-        username = username,
-        contactEmail = contactEmail,
-        createdAt = createdAt,
-        orderCount = orderRepository.countByOrganizationId(id),
-        activeOrderCount = orderRepository.countActiveByOrganizationId(id)
+    fun toResponse(org: Organization) = OrgResponse(
+        id = org.id!!,
+        name = org.name,
+        contactEmail = org.contactEmail,
+        phone = org.phone,
+        address = org.address,
+        createdAt = org.createdAt,
+        orderCount = orderRepository.countByOrganizationId(org.id),
+        activeOrderCount = orderRepository.countActiveByOrganizationId(org.id),
+        employeeCount = userRepository.countByOrganizationId(org.id)
     )
+
+    private fun findOrg(id: UUID): Organization =
+        orgRepository.findById(id).orElseThrow { NotFoundException("Organization not found") }
+
+    /** Super admin may manage company accounts, never another super admin. */
+    private fun findOrgUser(userId: UUID): AppUser =
+        userRepository.findById(userId).filter { it.role.isOrgMember }
+            .orElseThrow { NotFoundException("User not found") }
+
+    private fun String?.clean(): String? = this?.trim()?.ifBlank { null }
 }

@@ -62,6 +62,15 @@ class Order(
     @Column
     var estimatedDelivery: LocalDate? = null,
 
+    /** The employee (usually a driver) responsible for this parcel. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "assigned_to_id")
+    var assignedTo: AppUser? = null,
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "created_by_id")
+    var createdBy: AppUser? = null,
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     var status: OrderStatus = OrderStatus.PENDING,

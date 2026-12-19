@@ -29,9 +29,20 @@ class OrderUpdate(
     @Column
     val status: OrderStatus? = null,
 
+    /** Who posted it. Shown to the company only, never on the public page. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "author_id")
+    var author: AppUser? = null,
+
+    /** Internal notes are visible to the company only. Nullable for rows created before this column existed. */
+    @Column(name = "internal_note")
+    val internalNote: Boolean? = false,
+
     @Column(nullable = false)
     val createdAt: LocalDateTime = LocalDateTime.now()
 ) {
+    val isInternal: Boolean get() = internalNote == true
+
     override fun equals(other: Any?) = other is OrderUpdate && id != null && id == other.id
     override fun hashCode() = javaClass.hashCode()
     override fun toString() = "OrderUpdate(id=$id)"

@@ -34,13 +34,25 @@ class ApiIntegrationTest {
         mvc.perform(post("/api/auth/login").json(mapOf("username" to username, "password" to password)))
             .andExpect(status().isOk).body()["token"].asText()
 
+    /** Creates a company; returns its admin's username and token. */
     private fun newOrg(adminToken: String): Pair<String, String> {
         val username = "org_" + UUID.randomUUID().toString().take(8)
         mvc.perform(
-            post("/api/admin/orgs").auth(adminToken)
-                .json(mapOf("name" to "Acme $username", "username" to username, "password" to "password123"))
+            post("/api/admin/orgs").auth(adminToken).json(
+                mapOf("name" to "Acme $username", "adminFullName" to "Ada Admin", "adminUsername" to username, "adminPassword" to "password123")
+            )
         ).andExpect(status().isCreated)
         return username to login(username, "password123")
+    }
+
+    /** Adds an employee with the given role; returns (id, token). */
+    private fun newEmployee(orgAdmin: String, role: String, fullName: String = "Dan Driver"): Pair<String, String> {
+        val username = role.lowercase() + "_" + UUID.randomUUID().toString().take(8)
+        val id = mvc.perform(
+            post("/api/org/team").auth(orgAdmin)
+                .json(mapOf("fullName" to fullName, "username" to username, "password" to "password123", "role" to role))
+        ).andExpect(status().isCreated).body()["id"].asText()
+        return id to login(username, "password123")
     }
 
     @Test
@@ -120,7 +132,9 @@ class ApiIntegrationTest {
         assertTrue(err["fieldErrors"].has("customerName"))
 
         mvc.perform(
-            post("/api/admin/orgs").auth(admin).json(mapOf("name" to "Dup", "username" to username, "password" to "password123"))
+            post("/api/admin/orgs").auth(admin).json(
+                mapOf("name" to "Dup", "adminFullName" to "X", "adminUsername" to username, "adminPassword" to "password123")
+            )
         ).andExpect(status().isConflict)
 
         mvc.perform(get("/api/track/TRK-NOPE")).andExpect(status().isNotFound)
@@ -137,8 +151,92 @@ class ApiIntegrationTest {
         login(username, "newpassword456")
 
         val orgId = mvc.perform(get("/api/admin/orgs").auth(admin)).body()
-            .first { it["username"].asText() == username }["id"].asText()
+            .first { it["name"].asText() == "Acme $username" }["id"].asText()
         mvc.perform(delete("/api/admin/orgs/$orgId").auth(admin)).andExpect(status().isNoContent)
         mvc.perform(get("/api/org/orders").auth(org)).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `employees, roles, assignment and internal notes`() {
+        val admin = login("superadmin", "admin123")
+        val (_, orgAdmin) = newOrg(admin)
+        val (driverId, driver) = newEmployee(orgAdmin, "DRIVER", "Dan Driver")
+        val (_, otherDriver) = newEmployee(orgAdmin, "DRIVER", "Olga Other")
+        val (_, dispatcher) = newEmployee(orgAdmin, "DISPATCHER", "Dee Dispatch")
+
+        // Only admins manage the team; everyone can see it.
+        mvc.perform(post("/api/org/team").auth(dispatcher)
+            .json(mapOf("fullName" to "X", "username" to "nope_x1", "password" to "password123", "role" to "DRIVER")))
+            .andExpect(status().isForbidden)
+        assertEquals(4, mvc.perform(get("/api/org/team").auth(driver)).andExpect(status().isOk).body().size())
+
+        // Dispatcher creates an order assigned to the driver; drivers can't create orders.
+        mvc.perform(post("/api/org/orders").auth(driver).json(mapOf("customerName" to "A", "origin" to "A", "destination" to "B")))
+            .andExpect(status().isForbidden)
+        val order = mvc.perform(
+            post("/api/org/orders").auth(dispatcher)
+                .json(mapOf("customerName" to "Cara Customer", "origin" to "A", "destination" to "B", "assignedToId" to driverId))
+        ).andExpect(status().isCreated).body()
+        val id = order["id"].asText()
+        assertEquals("Dan Driver", order["assignedTo"]["fullName"].asText())
+        assertEquals("Dee Dispatch", order["createdByName"].asText())
+
+        // Drivers see only their own orders.
+        assertEquals(1, mvc.perform(get("/api/org/orders").auth(driver)).body().size())
+        assertEquals(0, mvc.perform(get("/api/org/orders").auth(otherDriver)).body().size())
+        mvc.perform(get("/api/org/orders/$id").auth(otherDriver)).andExpect(status().isNotFound)
+        assertEquals(1, mvc.perform(get("/api/org/orders?assignee=$driverId").auth(dispatcher)).body().size())
+        assertEquals(0, mvc.perform(get("/api/org/orders?assignee=unassigned").auth(dispatcher)).body().size())
+
+        // The driver posts a public update and an internal note; neither can be done by the other driver.
+        mvc.perform(post("/api/org/orders/$id/updates").auth(driver)
+            .json(mapOf("message" to "On the way", "status" to "OUT_FOR_DELIVERY"))).andExpect(status().isOk)
+        val afterNote = mvc.perform(post("/api/org/orders/$id/updates").auth(driver)
+            .json(mapOf("message" to "Gate code 1234", "internalNote" to true))).andExpect(status().isOk).body()
+        assertEquals("Dan Driver", afterNote["updates"].last()["authorName"].asText())
+        mvc.perform(post("/api/org/orders/$id/updates").auth(otherDriver).json(mapOf("message" to "x")))
+            .andExpect(status().isNotFound)
+        mvc.perform(delete("/api/org/orders/$id").auth(driver)).andExpect(status().isForbidden)
+
+        // Public page: no internal notes, no assignment notes, no employee names.
+        val public = mvc.perform(get("/api/track/${order["trackingNumber"].asText()}")).andExpect(status().isOk).body()
+        val text = public.toString()
+        assertFalse(text.contains("Gate code"))
+        assertFalse(text.contains("Dan Driver"))
+        assertFalse(text.contains("authorName"))
+        assertEquals(2, public["updates"].size(), "'Order created' + 'On the way'")
+
+        // Activity feed and per-employee stats.
+        val activity = mvc.perform(get("/api/org/activity").auth(orgAdmin)).andExpect(status().isOk).body()
+        assertEquals("Gate code 1234", activity[0]["message"].asText())
+        val dan = mvc.perform(get("/api/org/team").auth(orgAdmin)).body().first { it["id"].asText() == driverId }
+        assertEquals(1, dan["activeAssigned"].asInt())
+        assertEquals(2, dan["updatesPosted"].asInt())
+
+        // Deactivating the driver ends their session at once; deleting keeps the order, unassigned.
+        mvc.perform(put("/api/org/team/$driverId").auth(orgAdmin)
+            .json(mapOf("fullName" to "Dan Driver", "role" to "DRIVER", "active" to false))).andExpect(status().isOk)
+        mvc.perform(get("/api/org/orders").auth(driver)).andExpect(status().isUnauthorized)
+        mvc.perform(delete("/api/org/team/$driverId").auth(orgAdmin)).andExpect(status().isNoContent)
+        val kept = mvc.perform(get("/api/org/orders/$id").auth(orgAdmin)).andExpect(status().isOk).body()
+        assertTrue(kept["assignedTo"].isNull)
+    }
+
+    @Test
+    fun `a company always keeps an admin`() {
+        val admin = login("superadmin", "admin123")
+        val (_, orgAdmin) = newOrg(admin)
+        val me = mvc.perform(get("/api/auth/me").auth(orgAdmin)).body()
+        mvc.perform(put("/api/org/team/${me["id"].asText()}").auth(orgAdmin)
+            .json(mapOf("fullName" to "Ada", "role" to "DRIVER", "active" to true))).andExpect(status().isBadRequest)
+        mvc.perform(delete("/api/org/team/${me["id"].asText()}").auth(orgAdmin)).andExpect(status().isBadRequest)
+
+        // Company profile: admins edit, others read.
+        val (_, dispatcher) = newEmployee(orgAdmin, "DISPATCHER")
+        mvc.perform(put("/api/org/company").auth(dispatcher).json(mapOf("name" to "Hack"))).andExpect(status().isForbidden)
+        val company = mvc.perform(put("/api/org/company").auth(orgAdmin)
+            .json(mapOf("name" to "Acme Renamed", "phone" to "+1 555", "address" to "1 Main St"))).andExpect(status().isOk).body()
+        assertEquals(2, company["employeeCount"].asInt())
+        assertEquals("Acme Renamed", mvc.perform(get("/api/org/company").auth(dispatcher)).body()["name"].asText())
     }
 }

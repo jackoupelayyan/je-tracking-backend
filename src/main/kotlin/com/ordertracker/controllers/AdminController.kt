@@ -29,15 +29,24 @@ class AdminController(
     fun updateOrg(@PathVariable id: UUID, @Valid @RequestBody request: UpdateOrgRequest): OrgResponse =
         orgService.updateOrg(id, request)
 
-    @PatchMapping("/orgs/{id}/password")
-    fun resetPassword(@PathVariable id: UUID, @Valid @RequestBody request: ResetPasswordRequest): ResponseEntity<Void> {
-        orgService.resetPassword(id, request)
-        return ResponseEntity.noContent().build()
-    }
-
     @DeleteMapping("/orgs/{id}")
     fun deleteOrg(@PathVariable id: UUID): ResponseEntity<Void> {
         orgService.deleteOrg(id)
+        return ResponseEntity.noContent().build()
+    }
+
+    @GetMapping("/orgs/{id}/users")
+    fun orgUsers(@PathVariable id: UUID): List<EmployeeResponse> = orgService.employees(id)
+
+    @PatchMapping("/users/{id}/password")
+    fun resetPassword(@PathVariable id: UUID, @Valid @RequestBody request: ResetPasswordRequest): ResponseEntity<Void> {
+        orgService.resetUserPassword(id, request)
+        return ResponseEntity.noContent().build()
+    }
+
+    @PatchMapping("/users/{id}/active")
+    fun setActive(@PathVariable id: UUID, @RequestBody body: Map<String, Boolean>): ResponseEntity<Void> {
+        orgService.setUserActive(id, body["active"] ?: true)
         return ResponseEntity.noContent().build()
     }
 
